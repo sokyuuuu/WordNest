@@ -70,13 +70,13 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "Thẻ ${index + 1}/$sessionSize",
+                    text = "Thẻ ${index + 1}/${sessionSize.value}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.height(6.dp))
-            WnProgressBar(progress = if (sessionSize > 0) (index + 1f) / sessionSize else 0f)
+            WnProgressBar(progress = if (sessionSize.value > 0) (index + 1f) / sessionSize.value else 0f)
         }
 
         // Thẻ từ: chạm để lật

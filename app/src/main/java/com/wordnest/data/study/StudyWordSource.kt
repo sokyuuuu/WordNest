@@ -1,37 +1,31 @@
 package com.wordnest.data.study
 
 import com.wordnest.util.WordStatus
+import kotlinx.coroutines.flow.Flow
 
 /**
- * Nguồn từ cho luồng học. Khi Room được gắn vào, viết lại lớp triển khai này
- * theo WordRepository thay vì đổi chỗ gọi trong ViewModel và màn hình.
+ * Nguồn từ cho luồng học. Khi Room/Firestore được gắn vào, viết lại lớp triển khai này
+ * theo Repository thay vì đổi chỗ gọi trong ViewModel và màn hình.
  */
 interface StudyWordSource {
+    /** Đồng bộ: chỉ dùng cho khởi tạo ban đầu (fallback). */
     fun words(): List<StudyWord>
+
+    /** Đồng bộ: fire-and-forget save. */
     fun save(word: StudyWord)
-}
 
-/**
- * Dữ liệu mẫu trong bộ nhớ, dùng để phát triển và chạy thử trước khi có Room.
- * 8 từ: đủ để tạo câu hỏi trắc nghiệm (TC12-05 yêu cầu tối thiểu 4 từ).
- * Trạng thái được cập nhật theo phiên chạy để thống kê F16 phản ánh buổi học.
- */
-class InMemoryStudyWordSource : StudyWordSource {
+    // ===== Suspend versions cho repo cloud (Firestore/Room) =====
 
-    private val words = listOf(
-        StudyWord("w1", "airport", "Sân bay", "/ˈeəpɔːt/", WordStatus.EGG),
-        StudyWord("w2", "apple", "Quả táo", "/ˈæp.əl/", WordStatus.EGG),
-        StudyWord("w3", "book", "Cuốn sách", "/bʊk/", WordStatus.EGG),
-        StudyWord("w4", "computer", "Máy tính", "/kəmˈpjuː.tə/", WordStatus.CHICK),
-        StudyWord("w5", "hospital", "Bệnh viện", "/ˈhɒs.pɪ.təl/", WordStatus.CHICK),
-        StudyWord("w6", "pen", "Cây bút", "/pen/", WordStatus.CHICK),
-        StudyWord("w7", "television", "Tivi", "/ˈtel.ɪ.vɪ.ʒən/", WordStatus.BIRD),
-        StudyWord("w8", "clock", "Đồng hồ", "/klɒk/", WordStatus.BIRD),
-    ).associateBy { it.id }.toMutableMap()
+    /** Pull toàn bộ danh sách từ (suspend) — dùng trong ViewModel init. */
+    suspend fun pullAll(): List<StudyWord>
 
-    override fun words(): List<StudyWord> = words.values.toList()
+    /** Push 1 từ (suspend). */
+    suspend fun push(word: StudyWord)
 
-    override fun save(word: StudyWord) {
-        words[word.id] = word
-    }
+    /** Push nhiều từ (suspend). */
+    suspend fun pushAll(words: List<StudyWord>)
+
+    /** Real-time flow của từ (tùy chọn) — Firestore/Room có thể override. */
+    val wordsFlow: Flow<List<StudyWord>>?
+        get() = null
 }

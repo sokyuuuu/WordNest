@@ -25,10 +25,10 @@ import com.wordnest.viewmodel.StudyViewModel
 
 /** Thống kê "Đàn chim của bạn" (F16): số trứng, chim non, chim bay. */
 @Composable
-fun StatisticsScreen(viewModel: StudyViewModel) {
+fun StatisticsScreen(viewModel: StudyViewModel, onBack: (() -> Unit)? = null) {
     val words by viewModel.words.collectAsStateWithLifecycle()
 
-    StatisticsScreenContent(words = words, onBack = viewModel::backFromStatistics)
+    StatisticsScreenContent(words = words, onBack = onBack)
 }
 
 /**

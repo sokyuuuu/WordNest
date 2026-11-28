@@ -1,6 +1,7 @@
 package com.wordnest.ui.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.wordnest.data.firestore.Deck
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnPrimaryButton
 import com.wordnest.ui.components.WnStatCard
@@ -30,19 +32,18 @@ import com.wordnest.ui.components.WnTextLink
 import com.wordnest.viewmodel.HomeViewModel
 import com.wordnest.util.WordStatus
 
-private data class DeckSample(val title: String, val count: Int)
-
-private val deckSamples = listOf(
-    DeckSample("Du lịch", 24),
-    DeckSample("IELTS", 40),
-)
-
 /**
  * Trang chủ (Figma: "Trang chủ") — lời chào, huy hiệu số ngày ấp, thẻ
- * "Hôm nay cần ôn", các Tủ mẫu và thống kê "Đàn chim".
+ * "Hôm nay cần ôn", 2 tủ đầu tiên và thống kê "Đàn chim".
  */
 @Composable
-fun HomeScreen(viewModel: HomeViewModel = viewModel(), onStudyClick: () -> Unit = {}) {
+fun HomeScreen(
+    viewModel: HomeViewModel = viewModel(),
+    decks: List<Deck> = emptyList(),
+    onStudyClick: () -> Unit = {},
+    onDeckClick: (String) -> Unit = {},
+    onViewAllDecks: () -> Unit = {},
+) {
     val eggDay by viewModel.eggDay.collectAsStateWithLifecycle()
     val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
     val flockCounts by viewModel.flockCounts.collectAsStateWithLifecycle()
@@ -103,7 +104,7 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel(), onStudyClick: () -> Unit 
             }
         }
 
-        // Các Tủ của bạn (dữ liệu mẫu chờ F01–F07)
+        // Các Tủ của bạn (2 tủ đầu tiên, lấy từ DeckViewModel)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -114,22 +115,34 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel(), onStudyClick: () -> Unit 
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
             )
-            WnTextLink(text = "Xem tất cả", onClick = {})
+            WnTextLink(text = "Xem tất cả", onClick = onViewAllDecks)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            deckSamples.forEach { deck ->
-                WnCard(modifier = Modifier.weight(1f)) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = deck.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = "${deck.count} từ",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+        if (decks.isEmpty()) {
+            Text(
+                text = "Chưa có tủ nào. Vào mục Các Tủ để tạo tủ mới.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                decks.take(2).forEach { deck ->
+                    WnCard(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = deck.id != null) { deck.id?.let(onDeckClick) },
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = deck.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            Text(
+                                text = "${deck.cardCount} từ",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }

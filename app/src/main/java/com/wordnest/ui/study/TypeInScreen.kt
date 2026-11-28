@@ -36,7 +36,7 @@ import com.wordnest.viewmodel.StudyViewModel
 @Composable
 fun TypeInScreen(viewModel: StudyViewModel) {
     val index by viewModel.typeIndex.collectAsStateWithLifecycle()
-    val typedCorrect by viewModel.typedCorrect.collectAsStateWithLifecycle()
+    val typedCorrect by viewModel.typeTypedCorrect.collectAsStateWithLifecycle()
     var input by remember { mutableStateOf("") }
 
     val word = viewModel.currentTypeWord ?: return
@@ -66,7 +66,7 @@ fun TypeInScreen(viewModel: StudyViewModel) {
                 )
             }
             Spacer(Modifier.height(6.dp))
-            val answered = if (typedCorrect != null) 1f else 0f
+            val answered = if (typedCorrect) 1f else 0f
             WnProgressBar(
                 progress = if (viewModel.typeTotal > 0) (index + answered) / viewModel.typeTotal else 0f,
             )
@@ -103,41 +103,43 @@ fun TypeInScreen(viewModel: StudyViewModel) {
             value = input,
             onValueChange = { input = it },
             singleLine = true,
-            enabled = typedCorrect == null,
+            enabled = !typedCorrect,
             modifier = Modifier.fillMaxWidth(),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = MaterialTheme.colorScheme.secondary,
                 unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                disabledBorderColor = when (typedCorrect) {
-                    true -> MaterialTheme.colorScheme.secondary
-                    false -> MaterialTheme.colorScheme.error
-                    null -> MaterialTheme.colorScheme.outline
+                disabledBorderColor = when {
+                    typedCorrect -> MaterialTheme.colorScheme.secondary
+                    else -> MaterialTheme.colorScheme.error
                 },
                 disabledTextColor = MaterialTheme.colorScheme.onBackground,
             ),
         )
 
-        when (typedCorrect) {
-            true -> Text(
+        if (typedCorrect) {
+            Text(
                 text = "🌱 Chính xác! Tiếp tục duy trì nhé.",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.secondary,
             )
-            false -> Text(
+        } else if (index >= 0) {
+            Text(
                 text = "😢 Chưa chính xác! Đáp án đúng: ${word.term}",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.error,
             )
-            null -> {}
         }
 
-        when (typedCorrect) {
-            null -> WnPrimaryButton(
+        if (!typedCorrect) {
+            WnPrimaryButton(
                 text = "Kiểm tra",
                 onClick = { viewModel.submitTyped(input) },
                 enabled = input.isNotBlank(),
             )
-            else -> WnPrimaryButton(
+        }
+
+        if (!typedCorrect) {
+            WnPrimaryButton(
                 text = if (index < viewModel.typeTotal - 1) "Câu tiếp theo" else "Xem kết quả",
                 onClick = {
                     input = ""

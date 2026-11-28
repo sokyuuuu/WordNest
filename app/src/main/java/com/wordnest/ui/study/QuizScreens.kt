@@ -39,7 +39,7 @@ import com.wordnest.viewmodel.StudyViewModel
 @Composable
 fun QuizScreen(viewModel: StudyViewModel) {
     val quizIndex by viewModel.quizIndex.collectAsStateWithLifecycle()
-    val selected by viewModel.selected.collectAsStateWithLifecycle()
+    val selected by viewModel.quizSelected.collectAsStateWithLifecycle()
 
     val question = viewModel.currentQuestion ?: return
 
@@ -120,14 +120,14 @@ fun QuizScreen(viewModel: StudyViewModel) {
                         val optionIndex = question.options.indexOf(optionLabel)
                         val state = when {
                             selected == null -> WnOptionState.Normal
-                            optionIndex == question.correctIndex -> WnOptionState.Correct
-                            optionIndex == selected -> WnOptionState.Wrong
+                            optionIndex == question.correctIndex && selected != null -> WnOptionState.Correct
+                            optionLabel == selected -> WnOptionState.Wrong
                             else -> WnOptionState.Normal
                         }
                         WnOptionButton(
                             text = optionLabel,
                             state = state,
-                            onClick = { viewModel.answerQuestion(optionIndex) },
+                            onClick = { viewModel.answerQuestion(optionLabel) },
                             enabled = selected == null,
                             modifier = Modifier.weight(1f),
                         )
@@ -138,7 +138,7 @@ fun QuizScreen(viewModel: StudyViewModel) {
 
         val answered = selected != null
         if (answered) {
-            val isCorrect = selected == question.correctIndex
+            val isCorrect = selected == question.options[question.correctIndex]
             Text(
                 text = if (isCorrect) "🎉 Chính xác!" else "😢 Chưa chính xác!",
                 style = MaterialTheme.typography.titleMedium,
