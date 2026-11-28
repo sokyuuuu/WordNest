@@ -2,6 +2,18 @@ package com.wordnest.ui.study
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.runtime.rememberCoroutineScope
+import com.wordnest.data.remote.ClozeExample
+import com.wordnest.data.remote.GeminiRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -42,6 +54,12 @@ fun TypeInScreen(viewModel: StudyViewModel) {
     var input by remember { mutableStateOf("") }
 
     val word = viewModel.currentTypeWord ?: return
+
+    val scope = rememberCoroutineScope()
+    val repository = remember { GeminiRepository() }
+    var aiExample by remember(index, word.id) { mutableStateOf<ClozeExample?>(null) }
+    var aiLoading by remember(index, word.id) { mutableStateOf(false) }
+    var aiError by remember(index, word.id) { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -115,6 +133,90 @@ fun TypeInScreen(viewModel: StudyViewModel) {
                         color = MaterialTheme.colorScheme.onBackground,
                     )
                 }
+            }
+        }
+
+        // Từ chưa có câu ví dụ trong dữ liệu: AI tạo câu điền từ theo yêu cầu
+        if (exampleWithHole == null) {
+            aiExample?.let { example ->
+                WnCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Câu ví dụ (WordNest AI)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            text = example.example,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        if (typedCorrect != null) {
+                            Text(
+                                text = example.translation,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (typedCorrect == null && aiExample == null) {
+                OutlinedButton(
+                    onClick = {
+                        aiLoading = true
+                        aiError = false
+                        scope.launch {
+                            try {
+                                val result = repository.generateClozeExample(
+                                    word = word.term,
+                                    meaning = word.meaning,
+                                )
+                                aiExample = result
+                                aiError = result == null
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                aiError = true
+                            } finally {
+                                aiLoading = false
+                            }
+                        }
+                    },
+                    enabled = !aiLoading,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (aiLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Đang tạo câu...")
+                    } else {
+                        Text(if (aiError) "Thử lại" else "Tạo câu ví dụ bằng AI")
+                    }
+                }
+            }
+
+            if (aiError && typedCorrect == null) {
+                Text(
+                    text = "Chưa tạo được câu ví dụ. Bạn vẫn có thể tiếp tục làm bài.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
 

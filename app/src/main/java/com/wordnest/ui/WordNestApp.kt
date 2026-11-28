@@ -4,9 +4,11 @@ import android.app.Application
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -44,6 +46,7 @@ import com.wordnest.ui.decks.SearchViewModelFactory
 import com.wordnest.ui.decks.WordFormScreen
 import com.wordnest.ui.decks.WordFormViewModel
 import com.wordnest.ui.decks.WordFormViewModelFactory
+import com.wordnest.ui.ai.GeminiChatScreen
 import com.wordnest.ui.home.HomeScreen
 import com.wordnest.ui.settings.SettingsScreen
 import com.wordnest.ui.study.StatisticsScreenContent
@@ -58,6 +61,7 @@ private enum class TopLevelRoute(val route: String, val label: String, val icon:
 }
 
 private const val STUDY_ROUTE = "study"
+private const val AI_ROUTE = "ai_chat"
 private const val DECK_NEW_ROUTE = "deck/new"
 private const val DECK_DETAIL_ROUTE = "deck/{deckId}"
 private const val DECK_EDIT_ROUTE = "deck/{deckId}/edit"
@@ -82,6 +86,24 @@ fun WordNestApp() {
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        floatingActionButton = {
+            if (currentDestination?.route == TopLevelRoute.Home.route) {
+                FloatingActionButton(
+                    onClick = {
+                        navController.navigate(AI_ROUTE) {
+                            launchSingleTop = true
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ChatBubble,
+                        contentDescription = "Mở WordNest AI",
+                    )
+                }
+            }
+        },
         bottomBar = {
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -240,6 +262,11 @@ fun WordNestApp() {
                     wordId = wordId,
                     viewModel = wordFormViewModel,
                     onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable(AI_ROUTE) {
+                GeminiChatScreen(
+                    onBack = { navController.popBackStack() },
                 )
             }
             composable(TopLevelRoute.Statistics.route) {
