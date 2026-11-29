@@ -5,6 +5,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    alias(libs.plugins.google.services)
 }
 
 val localProperties = Properties().apply {
@@ -108,6 +109,15 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.work.runtime.ktx)
+
+    // Firebase Auth (FB2) — đăng nhập Google, BoM 34.19.0
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+
+    // Đăng nhập Google qua Credential Manager (FB2)
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+    implementation(libs.googleid)
 
     // Room & Coroutines (RD1)
     implementation(libs.androidx.room.runtime)
