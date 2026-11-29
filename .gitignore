@@ -24,3 +24,6 @@ gradle/gradle-daemon-jvm.properties
 
 # Logs
 *.log
+
+# Firebase: m?i máy t? thêm file này, không commit (xem app/google-services.json.example)
+/app/google-services.json
