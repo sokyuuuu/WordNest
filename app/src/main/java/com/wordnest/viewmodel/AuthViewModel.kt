@@ -1,0 +1,92 @@
+package com.wordnest.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseUser
+import com.wordnest.data.auth.AuthRepository
+import android.util.Log
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+/** Trạng thái màn Đăng nhập: idle / đang xử lý / lỗi. */
+sealed interface LoginUiState {
+    data object Idle : LoginUiState
+    data object Loading : LoginUiState
+    data class Error(val message: String) : LoginUiState
+}
+
+/**
+ * FB2 — logic đăng nhập: gọi Credential Manager qua LoginScreen (cần Context giao diện),
+ * đổi idToken Google thành phiên Firebase, và đăng xuất trong Cài đặt.
+ */
+class AuthViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val repository = AuthRepository(application)
+
+    /** Người dùng hiện tại; null = chế độ khách. */
+    val user: StateFlow<FirebaseUser?> = repository.user
+
+    private val _loginState = MutableStateFlow<LoginUiState>(LoginUiState.Idle)
+    val loginState: StateFlow<LoginUiState> = _loginState
+
+    /** Đăng nhập bằng idToken Google (được LoginScreen lấy qua Credential Manager). */
+    fun signInWithGoogleIdToken(idToken: String) {
+        if (_loginState.value == LoginUiState.Loading) return
+        _loginState.value = LoginUiState.Loading
+        viewModelScope.launch {
+            try {
+                repository.signInWithGoogleIdToken(idToken)
+                _loginState.value = LoginUiState.Idle
+            } catch (e: Exception) {
+                Log.e(TAG, "signInWithGoogleIdToken thất bại", e)
+                _loginState.value = LoginUiState.Error(
+                    message = e.message ?: "Đăng nhập thất bại. Vui lòng thử lại.",
+                )
+            }
+        }
+    }
+
+    /** Đăng xuất (dùng trong Cài đặt). */
+    fun signOut() = repository.signOut()
+
+    /** Cờ báo UI mở hộp thoại hướng dẫn thêm tài khoản Google (giống Duolingo). */
+    private val _needGoogleAccount = MutableStateFlow(false)
+    val needGoogleAccount: StateFlow<Boolean> = _needGoogleAccount
+
+    fun consumeNeedGoogleAccount() {
+        _needGoogleAccount.value = false
+    }
+
+    /** Người dùng hủy hộp thoại Google hoặc hộp thoại lỗi: trở về trạng thái bình thường. */
+    fun onCredentialCancelledOrFailed(e: GetCredentialException) {
+        Log.e(TAG, "Credential Manager thất bại: type=${e.type}, message=${e.message}", e)
+        when (e) {
+            // Hủy hộp thoại: không phải lỗi, về bình thường.
+            is GetCredentialCancellationException -> _loginState.value = LoginUiState.Idle
+            // Máy chưa có tài khoản Google: bật cờ để UI mời thêm tài khoản.
+            is NoCredentialException -> {
+                _loginState.value = LoginUiState.Error(
+                    "Máy chưa có tài khoản Google. Thêm tài khoản để đăng nhập nhé.",
+                )
+                _needGoogleAccount.value = true
+            }
+            else -> _loginState.value =
+                LoginUiState.Error("Không mở được đăng nhập Google (${e.type}). Vui lòng thử lại.")
+        }
+    }
+
+    /** Credential trả về không phải Google ID token: báo lỗi cho người dùng kiểm tra. */
+    fun onCredentialInvalid() {
+        Log.e(TAG, "Credential trả về không phải Google ID token")
+        _loginState.value = LoginUiState.Error("Chỉ hỗ trợ đăng nhập bằng tài khoản Google.")
+    }
+
+    companion object {
+        private const val TAG = "WordNestAuth"
+    }
+}
