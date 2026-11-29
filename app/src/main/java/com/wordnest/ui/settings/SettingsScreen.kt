@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
@@ -64,15 +66,25 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnSectionLabel
+import com.wordnest.ui.components.WnTextLink
+import com.google.firebase.auth.FirebaseUser
+import com.wordnest.viewmodel.AuthViewModel
 import com.wordnest.viewmodel.SettingsViewModel
 import java.time.LocalTime
 
 /**
- * Cài đặt (F18): nhóm "Nhắc học" — "Giao diện" — "Về WordNest",
+ * Cài đặt (F18): nhóm "Tài khoản" — "Nhắc học" — "Giao diện" — "Về WordNest",
  * mỗi hàng có ô icon màu riêng và công tắc xanh theo Figma.
+ *
+ * FB2: nhóm Tài khoản hiện trạng thái đăng nhập; chưa đăng nhập thì bấm vào mở
+ * màn Đăng nhập, đã đăng nhập thì cho xem tên + đăng xuất.
  */
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
+fun SettingsScreen(
+    onLoginClick: () -> Unit = {},
+    viewModel: SettingsViewModel = viewModel(),
+    authViewModel: AuthViewModel = viewModel(),
+) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -121,6 +133,12 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             text = "Cài đặt",
             style = MaterialTheme.typography.headlineMedium,
             color = MaterialTheme.colorScheme.onBackground,
+        )
+
+        AccountSection(
+            user = authViewModel.user.collectAsStateWithLifecycle().value,
+            onLoginClick = onLoginClick,
+            onSignOut = authViewModel::signOut,
         )
 
         WnSectionLabel("Nhắc học")
@@ -272,6 +290,77 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             },
             onDismiss = { showTimePicker = false },
         )
+    }
+}
+
+/**
+ * Nhóm Tài khoản (FB2): chưa đăng nhập → bấm mở màn Đăng nhập; đã đăng nhập →
+ * huy hiệu chữ cái đầu + tên + nút đăng xuất.
+ */
+@Composable
+private fun AccountSection(
+    user: FirebaseUser?,
+    onLoginClick: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    WnSectionLabel("Tài khoản")
+    WnCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .then(if (user == null) Modifier.clickable(onClick = onLoginClick) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (user == null) {
+                IconTile(
+                    icon = Icons.Filled.AccountCircle,
+                    background = MaterialTheme.colorScheme.primaryContainer,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Chưa đăng nhập",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "Dữ liệu chỉ lưu trên máy này",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                WnTextLink(text = "Đăng nhập", onClick = onLoginClick)
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = (user.displayName ?: "?").take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = user.displayName ?: "Người dùng",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = user.email ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                WnTextLink(text = "Đăng xuất", onClick = onSignOut)
+            }
+        }
     }
 }
 

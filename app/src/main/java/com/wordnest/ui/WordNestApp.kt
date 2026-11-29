@@ -33,6 +33,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.wordnest.di.appContainer
+import com.wordnest.ui.auth.LoginScreen
 import com.wordnest.ui.decks.DeckDetailScreen
 import com.wordnest.ui.decks.DeckDetailViewModel
 import com.wordnest.ui.decks.DeckDetailViewModelFactory
@@ -62,6 +63,7 @@ private enum class TopLevelRoute(val route: String, val label: String, val icon:
 
 private const val STUDY_ROUTE = "study"
 private const val AI_ROUTE = "ai_chat"
+private const val LOGIN_ROUTE = "login"
 private const val DECK_NEW_ROUTE = "deck/new"
 private const val DECK_DETAIL_ROUTE = "deck/{deckId}"
 private const val DECK_EDIT_ROUTE = "deck/{deckId}/edit"
@@ -276,7 +278,12 @@ fun WordNestApp() {
                 val words by statsViewModel.words.collectAsStateWithLifecycle()
                 StatisticsScreenContent(words = words, onBack = null)
             }
-            composable(TopLevelRoute.Settings.route) { SettingsScreen() }
+            composable(TopLevelRoute.Settings.route) {
+                SettingsScreen(onLoginClick = { navController.navigate(LOGIN_ROUTE) })
+            }
+            composable(LOGIN_ROUTE) {
+                LoginScreen(onExit = { navController.popBackStack() })
+            }
             composable(STUDY_ROUTE) {
                 val studyViewModel: StudyViewModel = viewModel()
                 StudyFlowScreen(
