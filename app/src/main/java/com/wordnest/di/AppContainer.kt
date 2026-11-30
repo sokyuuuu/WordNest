@@ -5,6 +5,7 @@ import android.content.Context
 import com.wordnest.WordNestApplication
 import com.wordnest.data.StudyHistoryRepository
 import com.wordnest.data.auth.AuthRepository
+import com.wordnest.data.sync.FirestoreSyncManager
 import com.wordnest.data.dictionary.DictionaryRepository
 import com.wordnest.data.dictionary.OnlineDictionaryRepository
 import com.wordnest.data.local.AppDatabase
@@ -34,6 +35,10 @@ class AppContainer(context: Context) {
 
     /** Phiên đăng nhập dùng chung; `currentUserId` đổi theo đăng nhập/đăng xuất. */
     val authRepository: AuthRepository by lazy { AuthRepository(appContext) }
+
+    val syncManager: FirestoreSyncManager by lazy {
+        FirestoreSyncManager(database.userDao(), database.deckDao(), database.wordDao())
+    }
 
     val deckRepository: DeckRepository by lazy {
         DeckRepository(database.deckDao())
