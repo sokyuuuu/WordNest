@@ -106,7 +106,7 @@ class FirestoreSyncManager(
                             remote.observeRemoteChanges(uid),
                         )
                             .debounce(pullDebounceMs)
-                            .collect { pullChangesFromCloud(uid) }
+                            .collect { syncWithCloud(uid) }
                     }
                     combine(
                         deckDao.observeAllDecksByUser(uid),
@@ -133,9 +133,19 @@ class FirestoreSyncManager(
     }
 
     /**
-     * Đẩy dữ liệu từ Room lên Firestore, kể cả bản ghi đã xoá mềm (cờ `deleted`).
+     * Kéo dữ liệu mới nhất rồi đẩy các thay đổi local còn tồn đọng.
+     * Dùng khi có mạng trở lại hoặc khi Cloud báo thay đổi.
      */
-    suspend fun pushChangesToCloud(userId: String) = syncMutex.withLock {
+    suspend fun syncWithCloud(userId: String) {
+        pullChangesFromCloud(userId)
+        pushChangesToCloud(userId)
+    }
+
+    /**
+     * Đẩy dữ liệu từ Room lên Firestore, kể cả bản ghi đã xoá mềm (cờ `deleted`).
+     * Trả về `false` nếu Cloud không khả dụng để lần đồng bộ sau thử lại.
+     */
+    suspend fun pushChangesToCloud(userId: String): Boolean = syncMutex.withLock {
         _isSyncing.value = true
         try {
             // Chỉ đẩy bản ghi mới hơn/khác bản đã biết trên Cloud; dữ liệu vừa kéo về sẽ không bị đẩy ngược.
@@ -173,10 +183,12 @@ class FirestoreSyncManager(
                 cloudSettingVersions[userId] = setting.updatedAt
                 Log.d(TAG, "Đã đẩy setting lên cloud cho user $userId")
             }
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi push changes lên cloud", e)
+            false
         } finally {
             _isSyncing.value = false
         }
