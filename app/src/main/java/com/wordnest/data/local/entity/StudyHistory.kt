@@ -28,14 +28,14 @@ data class StudyHistory(
     val entryId: String = UUID.randomUUID().toString(),
 
     @ColumnInfo(name = "word_id")
-    val wordId: String,
+    val wordId: String = "",
 
     @ColumnInfo(name = "result")
-    val result: String,
+    val result: String = "",
 
     @ColumnInfo(name = "mode")
-    val mode: String,
+    val mode: String = "",
 
     @ColumnInfo(name = "created_at")
-    val createdAt: String
+    val createdAt: String = ""
 )

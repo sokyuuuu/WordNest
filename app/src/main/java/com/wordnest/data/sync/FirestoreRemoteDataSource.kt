@@ -6,6 +6,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.DeckStyle
+import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.Word
 import kotlinx.coroutines.tasks.await
 import java.time.Instant
@@ -31,6 +32,13 @@ class FirestoreRemoteDataSource : SyncRemoteDataSource {
                 .getOrNull()
         }
 
+    override suspend fun fetchStudyHistory(userId: String): List<StudyHistory> =
+        userDocument(userId).collection("history").get().await().documents.mapNotNull { doc ->
+            runCatching { doc.toObject(StudyHistory::class.java) }
+                .onFailure { Log.e(TAG, "Bỏ qua history lỗi ${doc.id}", it) }
+                .getOrNull()
+        }
+
     override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
         val collection = userDocument(userId).collection("decks")
         for (deck in decks) {
@@ -42,6 +50,13 @@ class FirestoreRemoteDataSource : SyncRemoteDataSource {
         val collection = userDocument(userId).collection("words")
         for (word in words) {
             collection.document(word.wordId).set(word).await()
+        }
+    }
+
+    override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
+        val collection = userDocument(userId).collection("history")
+        for (entry in entries) {
+            collection.document(entry.entryId).set(entry).await()
         }
     }
 
