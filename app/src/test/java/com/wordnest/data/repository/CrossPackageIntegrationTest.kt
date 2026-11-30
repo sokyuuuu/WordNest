@@ -11,6 +11,7 @@ import com.wordnest.viewmodel.HomeViewModel
 import com.wordnest.viewmodel.StudyViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -77,7 +78,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
             studyDays = flowOf(emptySet()),
             source = wordSource,
             deckRepository = deckRepo,
-            userId = testUserId,
+            currentUserId = MutableStateFlow(testUserId),
             todayProvider = { today }
         )
 
@@ -136,7 +137,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
             studyDays = flowOf(setOf(today)),
             source = wordSource,
             deckRepository = deckRepo,
-            userId = userId,
+            currentUserId = MutableStateFlow(userId),
             todayProvider = { today }
         )
 
