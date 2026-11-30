@@ -5,9 +5,10 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.tasks.await
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -26,9 +27,16 @@ class AuthRepository(context: Context) {
     private val _user = MutableStateFlow(auth.currentUser)
     val user: StateFlow<FirebaseUser?> = _user
 
+    /** userId hiện tại: FirebaseUser.uid khi đăng nhập, hoặc DEFAULT_USER_ID khi khách. */
+    private val _currentUserId = MutableStateFlow(DEFAULT_USER_ID)
+    val currentUserId: StateFlow<String> = _currentUserId
+
     init {
         auth.addAuthStateListener { firebaseAuth ->
-            _user.value = firebaseAuth.currentUser
+            val currentUser = firebaseAuth.currentUser
+            _user.value = currentUser
+            // Cập nhật userId: nếu có Firebase user thì dùng uid, ngược lại dùng DEFAULT_USER_ID
+            _currentUserId.value = currentUser?.uid ?: DEFAULT_USER_ID
         }
     }
 
@@ -38,7 +46,7 @@ class AuthRepository(context: Context) {
      */
     suspend fun signInWithGoogleIdToken(idToken: String): FirebaseUser {
         val credential = GoogleAuthProvider.getCredential(idToken, null)
-        val result = auth.signInWithCredential(credential).awaitTask()
+        val result = auth.signInWithCredential(credential).await()
         return result.user ?: throw IllegalStateException("Đăng nhập thất bại: không nhận được tài khoản.")
     }
 
@@ -62,6 +70,8 @@ class AuthRepository(context: Context) {
             )
             return if (resId != 0) context.getString(resId) else null
         }
+
+        const val DEFAULT_USER_ID = "user_default"
     }
 }
 

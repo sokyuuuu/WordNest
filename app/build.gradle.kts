@@ -110,9 +110,11 @@ dependencies {
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.work.runtime.ktx)
 
-    // Firebase Auth (FB2) — đăng nhập Google, BoM 34.19.0
+    // Firebase Auth & Firestore (FB2) — đăng nhập Google & đồng bộ, BoM 34.19.0
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
+    implementation(libs.firebase.firestore)
+    implementation(libs.firebase.firestore)
 
     // Đăng nhập Google qua Credential Manager (FB2)
     implementation(libs.androidx.credentials)

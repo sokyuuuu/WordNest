@@ -41,6 +41,9 @@ interface WordDao {
     @Query("SELECT * FROM Word WHERE word_id = :wordId LIMIT 1")
     suspend fun getByIdIncludingDeleted(wordId: String): Word?
 
+    @Query("SELECT * FROM Word WHERE deck_id IN (SELECT deck_id FROM Deck WHERE user_id = :userId) AND deleted = 0")
+    suspend fun getWordsByUser(userId: String): List<Word>
+
     @Query("SELECT * FROM Word WHERE word_id = :wordId AND deleted = 0 LIMIT 1")
     fun observeById(wordId: String): Flow<Word?>
 
