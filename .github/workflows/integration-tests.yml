@@ -31,26 +31,53 @@ jobs:
       - name: Install Firebase CLI
         run: npm install -g firebase-tools@latest
 
-      - name: Set up Android Emulator
-        uses: reactivecircus/android-emulator-runner@v2
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
         with:
-          api-level: 34
-          target: google_apis_playstore
-          arch: x86_64
-          avd-name: test
-          script: |
-            # Start Firestore emulator
-            export FIRESTORE_EMULATOR_HOST=localhost:8080
-            firebase emulators:start --only firestore --project demo-test &
-            sleep 15
-            
-            # Wait for emulator to be ready
-            adb wait-for-device
-            adb shell 'while [[ -z $(getprop sys.boot_completed) ]]; do sleep 1; done'
-            adb shell input keyevent 82
+          cmdline-tools-version: 34
+          accept-android-sdk-licenses: true
 
-            # Run integration tests
-            ./gradlew connectedAndroidTest --console=plain
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Install system image and create AVD
+        run: |
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" > /dev/null 2>&1 || true
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "system-images;android-34;google_apis_playstore;x86_64" > /dev/null 2>&1 || true
+          $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n test -k "system-images;android-34;google_apis_playstore;x86_64" -d "pixel_6" > /dev/null 2>&1 || true
+
+      - name: Start Firestore Emulator
+        run: |
+          firebase emulators:start --only firestore --project demo-test &
+          sleep 15
+          curl -s http://localhost:8080 > /dev/null && echo "Firestore emulator ready"
+
+      - name: Start Android Emulator
+        run: |
+          $ANDROID_HOME/emulator/emulator -avd test -no-snapshot-load -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim &
+          sleep 60
+
+      - name: Wait for emulator boot
+        run: |
+          adb wait-for-device
+          adb shell 'while [[ -z $(getprop sys.boot_completed) ]]; do sleep 2; done'
+          adb shell input keyevent 82
+          adb devices
+
+      - name: Run Integration Tests
+        run: |
+          export FIRESTORE_EMULATOR_HOST=localhost:8080
+          ./gradlew connectedAndroidTest --console=plain
 
       - name: Upload Test Results
         if: always()
