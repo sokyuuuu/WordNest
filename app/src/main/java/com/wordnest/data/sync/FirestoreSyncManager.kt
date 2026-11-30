@@ -15,16 +15,35 @@ import com.wordnest.data.local.entity.Word
 import com.wordnest.util.Constants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.time.Instant
 
+/** Thời gian chờ sau thay đổi cuối cùng trước khi đẩy lên Cloud. */
+private const val PUSH_DEBOUNCE_MS = 2_000L
+
+/**
+ * `true` nếu bản ghi từ Cloud mới hơn bản ghi local (Last-Write-Wins).
+ * So sánh theo thời điểm để không phụ thuộc định dạng chuỗi; nếu không parse được thì so chuỗi.
+ */
+internal fun isRemoteNewer(remoteUpdatedAt: String, localUpdatedAt: String): Boolean {
+    val remote = runCatching { Instant.parse(remoteUpdatedAt) }.getOrNull()
+    val local = runCatching { Instant.parse(localUpdatedAt) }.getOrNull()
+    return if (remote != null && local != null) remote.isAfter(local) else remoteUpdatedAt > localUpdatedAt
+}
+
 /**
  * Quản lý đồng bộ 2 chiều (Room ↔ Firestore) và Migration dữ liệu Khách sang Tài khoản.
  */
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class FirestoreSyncManager(
     private val userDao: UserDao,
     private val deckDao: DeckDao,
@@ -44,19 +63,35 @@ class FirestoreSyncManager(
     }
 
     /**
-     * Đẩy dữ liệu thay đổi từ Room lên Firestore.
+     * Vòng đồng bộ tự động: khi có tài khoản, kéo dữ liệu về một lần, rồi đẩy lên Cloud
+     * sau mỗi thay đổi trong Room (gom lại theo [PUSH_DEBOUNCE_MS]).
+     * Khi đổi/đăng xuất tài khoản, vòng cũ bị hủy.
+     */
+    suspend fun runAutoSync(currentUserId: StateFlow<String>) {
+        currentUserId
+            .collectLatest { uid ->
+                if (uid == Constants.DEFAULT_USER_ID) return@collectLatest
+                pullChangesFromCloud(uid)
+                combine(deckDao.observeAllDecksByUser(uid), wordDao.observeAllWordsByUser(uid)) { _, _ -> Unit }
+                    .debounce(PUSH_DEBOUNCE_MS)
+                    .collectLatest { pushChangesToCloud(uid) }
+            }
+    }
+
+    /**
+     * Đẩy dữ liệu từ Room lên Firestore, kể cả bản ghi đã xoá mềm (cờ `deleted`).
      */
     suspend fun pushChangesToCloud(userId: String) {
         _isSyncing.value = true
         try {
-            val decks = deckDao.getDecksByUser(userId)
+            val decks = deckDao.getAllDecksByUser(userId)
             val deckCollection = db.collection("users").document(userId).collection("decks")
             for (deck in decks) {
                 deckCollection.document(deck.deckId).set(deck).await()
             }
             Log.d(TAG, "Đã đẩy ${decks.size} decks lên cloud cho user $userId")
 
-            val words = wordDao.getWordsByUser(userId)
+            val words = wordDao.getAllWordsByUser(userId)
             val wordCollection = db.collection("users").document(userId).collection("words")
             for (word in words) {
                 wordCollection.document(word.wordId).set(word).await()
@@ -82,8 +117,8 @@ class FirestoreSyncManager(
             val deckSnapshot = deckCollection.get().await()
             for (doc in deckSnapshot.documents) {
                 val remoteDeck = doc.toDeckOrNull(userId) ?: continue
-                val localDeck = deckDao.getDeckById(remoteDeck.deckId)
-                if (localDeck == null || remoteDeck.updatedAt > localDeck.updatedAt) {
+                val localDeck = deckDao.getByIdIncludingDeleted(remoteDeck.deckId)
+                if (localDeck == null || isRemoteNewer(remoteDeck.updatedAt, localDeck.updatedAt)) {
                     deckDao.insert(remoteDeck)
                 }
             }
@@ -96,7 +131,7 @@ class FirestoreSyncManager(
                     .onFailure { Log.e(TAG, "Bỏ qua word lỗi ${doc.id}", it) }
                     .getOrNull() ?: continue
                 val localWord = wordDao.getByIdIncludingDeleted(remoteWord.wordId)
-                if (localWord == null || remoteWord.updatedAt > localWord.updatedAt) {
+                if (localWord == null || isRemoteNewer(remoteWord.updatedAt, localWord.updatedAt)) {
                     wordDao.insert(remoteWord)
                 }
             }
@@ -110,9 +145,7 @@ class FirestoreSyncManager(
 
     /**
      * Migration dữ liệu từ chế độ Khách (DEFAULT_USER_ID) sang Tài khoản Google (uid).
-     * Hàm này sẽ:
-     * - Chuyển user_id trên toàn bộ Deck và Word từ "user_default" sang uid mới.
-     * - Giữ lại dữ liệu của user, không bị mất.
+     * Chuyển user_id trên Deck; Word chỉ tham chiếu deck_id nên không cần đổi.
      */
     suspend fun migrateFromGuestToUserAccount(
         oldUserId: String = Constants.DEFAULT_USER_ID,

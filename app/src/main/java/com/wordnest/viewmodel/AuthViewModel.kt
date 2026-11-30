@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseUser
 import com.wordnest.data.auth.AuthRepository
 import com.wordnest.data.sync.FirestoreSyncManager
+import com.wordnest.di.appContainer
 import android.util.Log
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
@@ -35,13 +36,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     /** userId hiện tại dùng trong app (hỗ trợ phân tách dữ liệu Room theo tài khoản). */
     val currentUserId: StateFlow<String> = repository.currentUserId
 
-    /** Khởi tạo Sync Manager với DeckDao & WordDao lấy từ Room Database. */
     private val db = com.wordnest.data.local.AppDatabase.getInstance(application)
-    private val syncManager = FirestoreSyncManager(
-        userDao = db.userDao(),
-        deckDao = db.deckDao(),
-        wordDao = db.wordDao()
-    )
+    private val syncManager: FirestoreSyncManager = application.appContainer().syncManager
 
     /** Trạng thái đồng bộ với Cloud. */
     val isSyncing: StateFlow<Boolean> = syncManager.isSyncing
