@@ -31,13 +31,13 @@ data class Word(
     val wordId: String = UUID.randomUUID().toString(),
 
     @ColumnInfo(name = "deck_id")
-    val deckId: String,
+    val deckId: String = "",
 
     @ColumnInfo(name = "term")
-    val term: String,
+    val term: String = "",
 
     @ColumnInfo(name = "meaning")
-    val meaning: String,
+    val meaning: String = "",
 
     @ColumnInfo(name = "phonetic")
     val phonetic: String? = null,
@@ -67,7 +67,7 @@ data class Word(
     val lastReviewedAt: String? = null,
 
     @ColumnInfo(name = "create_at")
-    val createAt: String,
+    val createAt: String = "",
 
     @ColumnInfo(name = "updated_at", defaultValue = "'2026-01-01T00:00:00Z'")
     val updatedAt: String = createAt,

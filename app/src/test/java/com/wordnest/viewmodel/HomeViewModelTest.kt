@@ -12,6 +12,7 @@ import com.wordnest.data.study.RoomStudyWordSource
 import com.wordnest.util.WordStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -60,7 +61,7 @@ class HomeViewModelTest : BaseDbTest() {
         studyDays = flowOf(studyDays),
         source = wordSource,
         deckRepository = deckRepo,
-        userId = testUserId,
+        currentUserId = MutableStateFlow(testUserId),
         todayProvider = { today },
     )
 
@@ -153,7 +154,7 @@ class HomeViewModelTest : BaseDbTest() {
             studyDays = flowOf(emptySet()),
             source = wordSource,
             deckRepository = localDeckRepo,
-            userId = testUserId,
+            currentUserId = MutableStateFlow(testUserId),
             todayProvider = { today },
         )
 

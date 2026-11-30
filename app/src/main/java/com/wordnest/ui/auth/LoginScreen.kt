@@ -69,8 +69,8 @@ fun LoginScreen(
 
     // Đăng nhập thành công → CHỈ navigate khi KHÔNG có migration prompt.
     // Nếu có prompt, chờ user chọn xong (confirm/decline) thì ViewModel sẽ tự set user và navigate.
-    LaunchedEffect(user, showMigrationPrompt) {
-        if (user != null && !showMigrationPrompt) onExit()
+    LaunchedEffect(user, showMigrationPrompt, loginState) {
+        if (user != null && !showMigrationPrompt && loginState != LoginUiState.Loading) onExit()
     }
 
     // Hộp thoại giống Duolingo: mời người dùng thêm tài khoản Google vào máy.

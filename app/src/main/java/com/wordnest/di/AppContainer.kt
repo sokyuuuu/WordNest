@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.wordnest.WordNestApplication
 import com.wordnest.data.StudyHistoryRepository
+import com.wordnest.data.auth.AuthRepository
 import com.wordnest.data.dictionary.DictionaryRepository
 import com.wordnest.data.dictionary.OnlineDictionaryRepository
 import com.wordnest.data.local.AppDatabase
@@ -30,6 +31,9 @@ class AppContainer(context: Context) {
     val userRepository: UserRepository by lazy {
         DefaultUserRepository(database.userDao(), database.settingDao())
     }
+
+    /** Phiên đăng nhập dùng chung; `currentUserId` đổi theo đăng nhập/đăng xuất. */
+    val authRepository: AuthRepository by lazy { AuthRepository(appContext) }
 
     val deckRepository: DeckRepository by lazy {
         DeckRepository(database.deckDao())
