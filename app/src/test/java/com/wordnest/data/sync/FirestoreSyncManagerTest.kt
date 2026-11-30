@@ -9,7 +9,15 @@ import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.User
 import com.wordnest.data.local.entity.Word
 import com.wordnest.util.Constants
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -375,6 +383,95 @@ class FirestoreSyncManagerTest : BaseDbTest() {
 
     // endregion
 
+    // region Đồng bộ thời gian thực
+
+    @Test
+    fun realtime_appliesRemoteDeckWordHistoryAndSetting() = runBlocking {
+        val job = launch(Dispatchers.Default) {
+            realtimeManager().runAutoSync(MutableStateFlow(testUserId))
+        }
+        try {
+            delay(200) // chờ listener đăng ký và lượt kéo đầu tiên chạy xong
+
+            remote.decks["d-rt"] = deck("d-rt", name = "Tổ realtime", updatedAt = "2026-07-01T00:00:00Z")
+            remote.words["w-rt"] = word("w-rt", "d-rt", term = "realtime", updatedAt = "2026-07-01T00:00:00Z")
+            remote.history["h-rt"] = history("h-rt", "w-rt")
+            remote.settings[testUserId] = setting(darkMode = true, updatedAt = "2026-07-01T00:00:00Z")
+            remote.emitRemoteChange()
+
+            awaitUntil {
+                db.deckDao().getByIdIncludingDeleted("d-rt")?.nameDeck == "Tổ realtime" &&
+                    db.wordDao().getByIdIncludingDeleted("w-rt") != null &&
+                    db.studyHistoryDao().getByWordId("w-rt").any { it.entryId == "h-rt" } &&
+                    db.settingDao().getByUserId(testUserId)?.darkMode == true
+            }
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun realtime_doesNotEchoPulledChangesBackToCloud() = runBlocking {
+        val job = launch(Dispatchers.Default) {
+            realtimeManager().runAutoSync(MutableStateFlow(testUserId))
+        }
+        try {
+            delay(200)
+            remote.decks["d-rt"] = deck("d-rt", updatedAt = "2026-07-01T00:00:00Z")
+            remote.words["w-rt"] = word("w-rt", "d-rt", updatedAt = "2026-07-01T00:00:00Z")
+            remote.emitRemoteChange()
+            awaitUntil { db.wordDao().getByIdIncludingDeleted("w-rt") != null }
+
+            // Chờ qua vài nhịp debounce đẩy: dữ liệu vừa kéo không được ghi ngược lên Cloud.
+            delay(500)
+
+            assertTrue("Không được đẩy lại Tổ vừa kéo", remote.uploadedDeckBatches.isEmpty())
+            assertTrue("Không được đẩy lại từ vừa kéo", remote.uploadedWordBatches.isEmpty())
+            assertTrue("Không được đẩy lại lịch sử vừa kéo", remote.uploadedHistoryBatches.isEmpty())
+            assertTrue("Không được đẩy lại cài đặt vừa kéo", remote.uploadedSettingBatches.isEmpty())
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun realtime_keepsNewerLocalRecord() = runBlocking {
+        db.deckDao().insert(deck("d-rt", name = "Bản local mới", updatedAt = "2026-08-01T00:00:00Z"))
+        val job = launch(Dispatchers.Default) {
+            realtimeManager().runAutoSync(MutableStateFlow(testUserId))
+        }
+        try {
+            delay(200)
+            remote.decks["d-rt"] = deck("d-rt", name = "Bản Cloud cũ", updatedAt = "2026-07-01T00:00:00Z")
+            remote.emitRemoteChange()
+            delay(500)
+
+            assertEquals("Bản local mới", db.deckDao().getByIdIncludingDeleted("d-rt")!!.nameDeck)
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    // endregion
+
+    private fun realtimeManager() = FirestoreSyncManager(
+        appContext = ApplicationProvider.getApplicationContext<Context>(),
+        userDao = db.userDao(),
+        deckDao = db.deckDao(),
+        wordDao = db.wordDao(),
+        studyHistoryDao = db.studyHistoryDao(),
+        settingDao = db.settingDao(),
+        remote = remote,
+        pushDebounceMs = 50,
+        pullDebounceMs = 50,
+    )
+
+    private suspend fun awaitUntil(timeoutMs: Long = 10_000, condition: suspend () -> Boolean) {
+        withTimeout(timeoutMs) {
+            while (!condition()) delay(20)
+        }
+    }
+
     private suspend fun insertGuest() {
         db.userDao().insert(
             User(
@@ -459,7 +556,23 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
     val history = linkedMapOf<String, StudyHistory>()
     val settings = linkedMapOf<String, Setting>()
     val uploadedHistoryBatches = mutableListOf<List<StudyHistory>>()
+    val uploadedDeckBatches = mutableListOf<List<Deck>>()
+    val uploadedWordBatches = mutableListOf<List<Word>>()
+    val uploadedSettingBatches = mutableListOf<List<Setting>>()
     var failFetch = false
+
+    /** Giả lập listener Firestore: phát một tín hiệu ngay khi đăng ký (snapshot ban đầu). */
+    private val changes = MutableSharedFlow<Unit>(replay = 1, extraBufferCapacity = 16)
+
+    init {
+        changes.tryEmit(Unit)
+    }
+
+    fun emitRemoteChange() {
+        changes.tryEmit(Unit)
+    }
+
+    override fun observeRemoteChanges(userId: String): Flow<Unit> = changes
 
     override suspend fun fetchDecks(userId: String): List<Deck> {
         if (failFetch) throw IllegalStateException("Cloud không khả dụng")
@@ -482,10 +595,12 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
     }
 
     override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
+        uploadedDeckBatches += decks.toList()
         for (deck in decks) this.decks[deck.deckId] = deck
     }
 
     override suspend fun uploadWords(userId: String, words: List<Word>) {
+        uploadedWordBatches += words.toList()
         for (word in words) this.words[word.wordId] = word
     }
 
@@ -495,6 +610,7 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
     }
 
     override suspend fun uploadSetting(userId: String, setting: Setting) {
+        uploadedSettingBatches += listOf(setting.copy(userId = userId))
         settings[userId] = setting.copy(userId = userId)
     }
 }
