@@ -72,7 +72,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
         val deckRepo = DeckRepository(db.deckDao(), nextIsoNow, { "2026-11-25" })
         val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { "2026-11-25" })
         val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao())
-        val wordSource = RoomStudyWordSource(db.wordDao(), testUserId, nextIsoNow, ZoneOffset.UTC)
+        val wordSource = RoomStudyWordSource(db.wordDao(), MutableStateFlow(testUserId), nextIsoNow, ZoneOffset.UTC)
         val homeVm = HomeViewModel(
             application = app,
             studyDays = flowOf(emptySet()),
@@ -131,7 +131,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
         val deckRepo = DeckRepository(db.deckDao(), nextIsoNow, { "2026-11-25" })
         val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { "2026-11-25" })
         val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao())
-        val wordSource = RoomStudyWordSource(db.wordDao(), userId, nextIsoNow, ZoneOffset.UTC)
+        val wordSource = RoomStudyWordSource(db.wordDao(), MutableStateFlow(userId), nextIsoNow, ZoneOffset.UTC)
         val homeVm = HomeViewModel(
             application = app,
             studyDays = flowOf(setOf(today)),

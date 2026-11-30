@@ -9,6 +9,7 @@ import com.wordnest.data.study.RoomStudyWordSource
 import com.wordnest.util.WordStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -107,7 +108,7 @@ class DeckDetailViewModelTest : BaseDbTest() {
     fun softDeletingDeck_marksDetailMissingAndRemovesWordsFromSearchAndStudySource() = runTest {
         val deck = deckRepo.createDeck(testUserId, "Tổ cần xoá").getOrThrow()
         val word = wordRepo.addWord(deck.deckId, "luggage", "Hành lý").getOrThrow()
-        val studySource = RoomStudyWordSource(db.wordDao(), userId = testUserId)
+        val studySource = RoomStudyWordSource(db.wordDao(), currentUserId = MutableStateFlow(testUserId))
         val vm = DeckDetailViewModel(deck.deckId, deckRepo, wordRepo)
 
         val loaded = awaitReal { vm.uiState.first { !it.isLoading && it.totalWords == 1 } }
@@ -160,7 +161,7 @@ class DeckDetailViewModelTest : BaseDbTest() {
         val deck = deckRepo.createDeck(testUserId, "Du lịch").getOrThrow()
         val w1 = wordRepo.addWord(deck.deckId, "airport", "Sân bay").getOrThrow()
         wordRepo.addWord(deck.deckId, "hotel", "Khách sạn").getOrThrow()
-        val studySource = RoomStudyWordSource(db.wordDao(), userId = testUserId)
+        val studySource = RoomStudyWordSource(db.wordDao(), currentUserId = MutableStateFlow(testUserId))
 
         val vm = DeckDetailViewModel(deck.deckId, deckRepo, wordRepo)
         val initial = awaitReal { vm.uiState.first { !it.isLoading && it.totalWords == 2 } }

@@ -14,6 +14,7 @@ import com.wordnest.util.ExampleHole
 import com.wordnest.util.WordStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -51,7 +52,7 @@ class StudyViewModelTest : BaseDbTest() {
         app = ApplicationProvider.getApplicationContext()
         wordSource = RoomStudyWordSource(
             wordDao = db.wordDao(),
-            userId = testUserId,
+            currentUserId = MutableStateFlow(testUserId),
             nowProvider = { fixedInstant.toString() },
             zoneId = ZoneOffset.UTC
         )

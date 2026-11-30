@@ -6,10 +6,12 @@ import android.net.Network
 import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.wordnest.data.local.dao.DeckDao
+import com.wordnest.data.local.dao.StudyHistoryDao
 import com.wordnest.data.local.dao.UserDao
 import com.wordnest.data.local.dao.WordDao
 import com.wordnest.data.local.entity.User
 import com.wordnest.util.Constants
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -49,9 +51,13 @@ class FirestoreSyncManager(
     private val userDao: UserDao,
     private val deckDao: DeckDao,
     private val wordDao: WordDao,
+    private val studyHistoryDao: StudyHistoryDao,
     private val remote: SyncRemoteDataSource = FirestoreRemoteDataSource(),
 ) {
     private val TAG = "FirestoreSyncManager"
+
+    /** `entryId` đã đẩy thành công trong phiên chạy này, tránh ghi lại toàn bộ lịch sử mỗi lần. */
+    private val pushedHistoryEntryIds = mutableMapOf<String, MutableSet<String>>()
 
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing
@@ -74,11 +80,15 @@ class FirestoreSyncManager(
                 if (uid == Constants.DEFAULT_USER_ID) return@collectLatest
                 coroutineScope {
                     launch {
-                        networkAvailable().collectLatest { pullChangesFromCloud(uid) }
+                        networkAvailable().collect { pullChangesFromCloud(uid) }
                     }
-                    combine(deckDao.observeAllDecksByUser(uid), wordDao.observeAllWordsByUser(uid)) { _, _ -> Unit }
+                    combine(
+                        deckDao.observeAllDecksByUser(uid),
+                        wordDao.observeAllWordsByUser(uid),
+                        studyHistoryDao.observeAllHistoryByUser(uid),
+                    ) { _, _, _ -> Unit }
                         .debounce(PUSH_DEBOUNCE_MS)
-                        .collectLatest { pushChangesToCloud(uid) }
+                        .collect { pushChangesToCloud(uid) }
                 }
             }
     }
@@ -108,6 +118,18 @@ class FirestoreSyncManager(
             val words = wordDao.getAllWordsByUser(userId)
             remote.uploadWords(userId, words)
             Log.d(TAG, "Đã đẩy ${words.size} words lên cloud cho user $userId")
+
+            // Lịch sử học chỉ thêm mới, nên chỉ đẩy các bản ghi chưa đẩy trong phiên này.
+            val history = studyHistoryDao.getAllHistoryByUser(userId)
+            val pushedEntryIds = pushedHistoryEntryIds.getOrPut(userId) { mutableSetOf() }
+            val pendingHistory = history.filter { it.entryId !in pushedEntryIds }
+            if (pendingHistory.isNotEmpty()) {
+                remote.uploadStudyHistory(userId, pendingHistory)
+                pushedEntryIds += pendingHistory.map { it.entryId }
+                Log.d(TAG, "Đã đẩy ${pendingHistory.size} history lên cloud cho user $userId")
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi push changes lên cloud", e)
         } finally {
@@ -140,7 +162,20 @@ class FirestoreSyncManager(
                     wordDao.insert(remoteWord)
                 }
             }
-            Log.d(TAG, "Đã kéo ${remoteDecks.size} decks và ${remoteWords.size} words từ cloud")
+            // 3. Kéo lịch sử học; bỏ qua bản ghi trỏ tới từ không có trên máy (tránh vi phạm khoá ngoại).
+            val remoteHistory = remote.fetchStudyHistory(userId)
+            var importedHistory = 0
+            if (remoteHistory.isNotEmpty()) {
+                val localWordIds = wordDao.getAllWordsByUser(userId).mapTo(mutableSetOf()) { it.wordId }
+                val importable = remoteHistory.filter { it.wordId in localWordIds }
+                if (importable.isNotEmpty()) {
+                    studyHistoryDao.insertAll(importable)
+                    importedHistory = importable.size
+                }
+            }
+            Log.d(TAG, "Đã kéo ${remoteDecks.size} decks, ${remoteWords.size} words và $importedHistory history từ cloud")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi pull changes từ cloud", e)
         } finally {
@@ -161,6 +196,8 @@ class FirestoreSyncManager(
             val deckUpdated = deckDao.migrateUserIdFromTo(oldUserId, newUserId)
             Log.d(TAG, "Đã cập nhật $deckUpdated Deck user_id từ $oldUserId sang $newUserId")
             Log.d(TAG, "Migration từ Khách -> Tài khoản $newUserId hoàn tất thành công")
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi trong quá trình migration dữ liệu", e)
         }

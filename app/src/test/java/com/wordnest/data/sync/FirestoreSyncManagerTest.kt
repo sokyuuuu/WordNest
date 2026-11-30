@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.wordnest.BaseDbTest
 import com.wordnest.data.local.entity.Deck
+import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.User
 import com.wordnest.data.local.entity.Word
 import com.wordnest.util.Constants
@@ -36,6 +37,7 @@ class FirestoreSyncManagerTest : BaseDbTest() {
             userDao = db.userDao(),
             deckDao = db.deckDao(),
             wordDao = db.wordDao(),
+            studyHistoryDao = db.studyHistoryDao(),
             remote = remote,
         )
     }
@@ -181,6 +183,79 @@ class FirestoreSyncManagerTest : BaseDbTest() {
 
     // endregion
 
+    // region Lịch sử học
+
+    @Test
+    fun push_onlyUploadsStudyHistoryOfGivenAccount() = runBlocking {
+        insertOtherAccountWithWord("other-w")
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.studyHistoryDao().record(history("h-mine", "w1"))
+        db.studyHistoryDao().record(history("h-other", "other-w"))
+
+        manager.pushChangesToCloud(testUserId)
+
+        assertEquals(setOf("h-mine"), remote.history.keys)
+    }
+
+    @Test
+    fun push_uploadOnlyNewHistory_onSubsequentPushes() = runBlocking {
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.studyHistoryDao().record(history("h1", "w1"))
+        manager.pushChangesToCloud(testUserId)
+
+        db.studyHistoryDao().record(history("h2", "w1"))
+        manager.pushChangesToCloud(testUserId)
+
+        assertEquals(listOf("h2"), remote.uploadedHistoryBatches.last().map { it.entryId })
+        assertEquals(setOf("h1", "h2"), remote.history.keys)
+    }
+
+    @Test
+    fun pull_insertsStudyHistoryForExistingWord() = runBlocking {
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
+        remote.history["h1"] = history("h1", "w1")
+
+        manager.pullChangesFromCloud(testUserId)
+        manager.pullChangesFromCloud(testUserId)
+
+        val entries = db.studyHistoryDao().getByWordId("w1")
+        assertEquals(listOf("h1"), entries.map { it.entryId })
+    }
+
+    @Test
+    fun pull_skipsStudyHistoryForUnknownWord() = runBlocking {
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        remote.history["h-missing"] = history("h-missing", "khong-co-tren-may")
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertEquals(0, db.studyHistoryDao().countAll())
+    }
+
+    @Test
+    fun migrate_guestStudyHistoryFollowsWordToAccount() = runBlocking {
+        insertGuest()
+        db.deckDao().insert(deck("guest-d", userId = Constants.DEFAULT_USER_ID, updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("guest-w", "guest-d", updatedAt = "2026-01-01T00:00:00Z"))
+        db.studyHistoryDao().record(history("guest-h", "guest-w"))
+
+        manager.migrateFromGuestToUserAccount(
+            oldUserId = Constants.DEFAULT_USER_ID,
+            newUserId = testUserId,
+        )
+
+        assertEquals(
+            listOf("guest-h"),
+            db.studyHistoryDao().getAllHistoryByUser(testUserId).map { it.entryId },
+        )
+        assertTrue(db.studyHistoryDao().getAllHistoryByUser(Constants.DEFAULT_USER_ID).isEmpty())
+    }
+
+    // endregion
+
     private suspend fun insertGuest() {
         db.userDao().insert(
             User(
@@ -189,6 +264,15 @@ class FirestoreSyncManagerTest : BaseDbTest() {
                 createAt = "2026-01-01T00:00:00Z",
             )
         )
+    }
+
+    /** Tạo một tài khoản khác cùng Tổ/từ để kiểm tra dữ liệu không bị lẫn giữa các tài khoản. */
+    private suspend fun insertOtherAccountWithWord(wordId: String) {
+        db.userDao().insert(
+            User(userId = "other-user", email = "other@wordnest.app", createAt = "2026-01-01T00:00:00Z")
+        )
+        db.deckDao().insert(deck("other-d", userId = "other-user", updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word(wordId, "other-d", updatedAt = "2026-01-01T00:00:00Z"))
     }
 
     private fun deck(
@@ -222,6 +306,18 @@ class FirestoreSyncManagerTest : BaseDbTest() {
         updatedAt = updatedAt,
         deleted = deleted,
     )
+
+    private fun history(
+        id: String,
+        wordId: String,
+        createdAt: String = "2026-01-01T00:00:00Z",
+    ) = StudyHistory(
+        entryId = id,
+        wordId = wordId,
+        result = "correct",
+        mode = "quiz",
+        createdAt = createdAt,
+    )
 }
 
 /** Nguồn Cloud trong bộ nhớ, mô phỏng `users/{uid}/decks` và `users/{uid}/words`. */
@@ -229,6 +325,8 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
 
     val decks = linkedMapOf<String, Deck>()
     val words = linkedMapOf<String, Word>()
+    val history = linkedMapOf<String, StudyHistory>()
+    val uploadedHistoryBatches = mutableListOf<List<StudyHistory>>()
     var failFetch = false
 
     override suspend fun fetchDecks(userId: String): List<Deck> {
@@ -241,11 +339,21 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
         return words.values.toList()
     }
 
+    override suspend fun fetchStudyHistory(userId: String): List<StudyHistory> {
+        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
+        return history.values.toList()
+    }
+
     override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
         for (deck in decks) this.decks[deck.deckId] = deck
     }
 
     override suspend fun uploadWords(userId: String, words: List<Word>) {
         for (word in words) this.words[word.wordId] = word
+    }
+
+    override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
+        uploadedHistoryBatches += entries.toList()
+        for (entry in entries) this.history[entry.entryId] = entry
     }
 }

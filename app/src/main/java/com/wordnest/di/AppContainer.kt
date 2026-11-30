@@ -37,7 +37,7 @@ class AppContainer(context: Context) {
     val authRepository: AuthRepository by lazy { AuthRepository(appContext) }
 
     val syncManager: FirestoreSyncManager by lazy {
-        FirestoreSyncManager(appContext, database.userDao(), database.deckDao(), database.wordDao())
+        FirestoreSyncManager(appContext, database.userDao(), database.deckDao(), database.wordDao(), database.studyHistoryDao())
     }
 
     val deckRepository: DeckRepository by lazy {
@@ -58,7 +58,7 @@ class AppContainer(context: Context) {
     }
 
     val roomStudyWordSource: StudyWordSource by lazy {
-        RoomStudyWordSource(database.wordDao())
+        RoomStudyWordSource(database.wordDao(), authRepository.currentUserId)
     }
 
     val seeder: SampleDataSeeder by lazy {
