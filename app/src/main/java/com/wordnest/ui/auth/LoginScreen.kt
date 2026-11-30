@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -57,6 +58,7 @@ fun LoginScreen(
     val scope = rememberCoroutineScope()
     val user by viewModel.user.collectAsStateWithLifecycle()
     val loginState by viewModel.loginState.collectAsStateWithLifecycle()
+    val showMigrationPrompt by viewModel.showMigrationPrompt.collectAsStateWithLifecycle()
 
     // Web client ID chỉ có khi json Firebase chứa OAuth client web (SHA-1 đã đăng ký).
     val webClientId = remember(context) { AuthRepository.findWebClientId(context) }
@@ -65,15 +67,20 @@ fun LoginScreen(
     // Cờ "máy chưa có tài khoản Google" → hiện hộp thoại mời thêm tài khoản.
     val needGoogleAccount by viewModel.needGoogleAccount.collectAsStateWithLifecycle()
 
-    // Đăng nhập thành công → quay lại màn trước (Cài đặt sẽ hiện trạng thái đã đăng nhập).
-    LaunchedEffect(user) {
-        if (user != null) onExit()
+    // Đăng nhập thành công → CHỈ navigate khi KHÔNG có migration prompt.
+    // Nếu có prompt, chờ user chọn xong (confirm/decline) thì ViewModel sẽ tự set user và navigate.
+    LaunchedEffect(user, showMigrationPrompt, loginState) {
+        if (user != null && !showMigrationPrompt && loginState != LoginUiState.Loading) onExit()
     }
 
     // Hộp thoại giống Duolingo: mời người dùng thêm tài khoản Google vào máy.
     if (needGoogleAccount) {
         AlertDialog(
             onDismissRequest = viewModel::consumeNeedGoogleAccount,
+            shape = RoundedCornerShape(20.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onBackground,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Thêm tài khoản Google") },
             text = {
                 Text(
@@ -94,6 +101,40 @@ fun LoginScreen(
             },
             dismissButton = {
                 TextButton(onClick = viewModel::consumeNeedGoogleAccount) { Text("Để sau") }
+            },
+        )
+    }
+
+    // Hộp thoại hỏi gộp dữ liệu khách vào tài khoản Google.
+    if (showMigrationPrompt) {
+        AlertDialog(
+            onDismissRequest = viewModel::declineMigration,
+            shape = RoundedCornerShape(20.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            titleContentColor = MaterialTheme.colorScheme.onBackground,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = { Text("Đồng bộ dữ liệu hiện tại?") },
+            text = {
+                Text(
+                    "Bạn đã tạo một số bộ thẻ khi chưa đăng nhập. Bạn có muốn đưa chúng vào " +
+                        "tài khoản Google này để dùng trên nhiều thiết bị không?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmMigration) {
+                    Text(
+                        text = "Có, gộp vào tài khoản",
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::declineMigration) {
+                    Text(
+                        text = "Không, để riêng",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
         )
     }

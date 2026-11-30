@@ -6,6 +6,7 @@ import com.wordnest.data.repository.DeckRepository
 import com.wordnest.data.repository.WordRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -59,7 +60,7 @@ class SearchViewModelTest : BaseDbTest() {
 
     @Test
     fun initialAndBlankQuery_showsSuggestionWithoutEmptyError() = runTest {
-        val vm = SearchViewModel(wordRepo, userId = testUserId, debounceMillis = 20L)
+        val vm = SearchViewModel(wordRepo, currentUserId = MutableStateFlow(testUserId), debounceMillis = 20L)
         val collector = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
         val initial = vm.uiState.value
@@ -79,7 +80,7 @@ class SearchViewModelTest : BaseDbTest() {
 
     @Test
     fun search_partialAndCaseInsensitiveAcrossDecks_returnsDeckNamesAndClearsImmediately() = runTest {
-        val vm = SearchViewModel(wordRepo, userId = testUserId, debounceMillis = 20L)
+        val vm = SearchViewModel(wordRepo, currentUserId = MutableStateFlow(testUserId), debounceMillis = 20L)
         val collector = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
         // Quickstart C10: tìm "air" ra cả "airport" (Du lịch) và "chair" (Nội thất)
@@ -112,7 +113,7 @@ class SearchViewModelTest : BaseDbTest() {
 
     @Test
     fun search_specialCharactersPercentUnderscoreBackslash_doNotMatchAllOrCrash() = runTest {
-        val vm = SearchViewModel(wordRepo, userId = testUserId, debounceMillis = 20L)
+        val vm = SearchViewModel(wordRepo, currentUserId = MutableStateFlow(testUserId), debounceMillis = 20L)
         val collector = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
         // Khi chưa có từ chứa ký tự đặc biệt: %, _, \ phải báo không tìm thấy (không trả hết 3 từ)
@@ -148,7 +149,7 @@ class SearchViewModelTest : BaseDbTest() {
 
     @Test
     fun search_noMatch_setsHasSearchedAndEmpty() = runTest {
-        val vm = SearchViewModel(wordRepo, userId = testUserId, debounceMillis = 20L)
+        val vm = SearchViewModel(wordRepo, currentUserId = MutableStateFlow(testUserId), debounceMillis = 20L)
         val collector = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
         vm.onQueryChange("khongtontai123")
@@ -164,7 +165,7 @@ class SearchViewModelTest : BaseDbTest() {
 
     @Test
     fun search_defaultDebounce200ms_doesNotFlashEmptyWhileTypingAndSettlesOnLatest() = runTest {
-        val vm = SearchViewModel(wordRepo, userId = testUserId) // DEFAULT_DEBOUNCE_MS = 200L
+        val vm = SearchViewModel(wordRepo, currentUserId = MutableStateFlow(testUserId)) // DEFAULT_DEBOUNCE_MS = 200L
         val collector = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
         vm.onQueryChange("z")
@@ -188,7 +189,7 @@ class SearchViewModelTest : BaseDbTest() {
 
     @Test
     fun search_updatesLiveWhenWordOrDeckSoftDeleted() = runTest {
-        val vm = SearchViewModel(wordRepo, userId = testUserId, debounceMillis = 20L)
+        val vm = SearchViewModel(wordRepo, currentUserId = MutableStateFlow(testUserId), debounceMillis = 20L)
         val collector = backgroundScope.launch(testDispatcher) { vm.uiState.collect {} }
 
         vm.onQueryChange("air")
@@ -216,7 +217,7 @@ class SearchViewModelTest : BaseDbTest() {
 
     @Test
     fun factory_createsSearchViewModel_andRejectsOtherClasses() {
-        val factory = SearchViewModelFactory(wordRepo, userId = testUserId)
+        val factory = SearchViewModelFactory(wordRepo, currentUserId = MutableStateFlow(testUserId))
         val created = factory.create(SearchViewModel::class.java)
         assertNotNull(created)
 

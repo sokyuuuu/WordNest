@@ -43,7 +43,7 @@ private data class SearchResultSnapshot(
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class SearchViewModel(
     private val wordRepository: WordRepository,
-    private val userId: String = Constants.DEFAULT_USER_ID,
+    private val currentUserId: StateFlow<String> = MutableStateFlow(Constants.DEFAULT_USER_ID),
     private val debounceMillis: Long = DEFAULT_DEBOUNCE_MS,
 ) : ViewModel() {
 
@@ -58,8 +58,9 @@ class SearchViewModel(
             if (trimmed.isEmpty()) {
                 flowOf(SearchResultSnapshot())
             } else {
-                wordRepository.observeSearchAllWordsWithDeck(userId, trimmed)
-                    .map { items -> SearchResultSnapshot(normalizedQuery = trimmed, results = items) }
+                currentUserId.flatMapLatest { uid ->
+                    wordRepository.observeSearchAllWordsWithDeck(uid, trimmed)
+                }.map { items -> SearchResultSnapshot(normalizedQuery = trimmed, results = items) }
             }
         }
 

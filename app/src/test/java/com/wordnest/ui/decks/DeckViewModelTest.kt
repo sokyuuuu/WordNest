@@ -8,6 +8,7 @@ import com.wordnest.data.repository.DeckRepository
 import com.wordnest.util.WordStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -47,7 +48,7 @@ class DeckViewModelTest : BaseDbTest() {
             },
             todayProvider = { "2026-04-20" },
         )
-        viewModel = DeckViewModel(deckRepository = deckRepo, userId = testUserId)
+        viewModel = DeckViewModel(deckRepository = deckRepo, currentUserId = MutableStateFlow(testUserId))
     }
 
     @After
@@ -175,7 +176,7 @@ class DeckViewModelTest : BaseDbTest() {
 
     @Test
     fun factory_createsDeckViewModel_andRejectsOtherClasses() {
-        val factory = DeckViewModelFactory(deckRepo, testUserId)
+        val factory = DeckViewModelFactory(deckRepo, MutableStateFlow(testUserId))
         val created = factory.create(DeckViewModel::class.java)
         assertNotNull(created)
 
