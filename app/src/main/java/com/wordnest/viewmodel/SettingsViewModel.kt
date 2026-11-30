@@ -4,7 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wordnest.data.AppSettings
-import com.wordnest.data.SettingsRepository
+import com.wordnest.di.appContainer
 import com.wordnest.reminder.ReminderScheduler
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,7 +14,7 @@ import java.time.LocalTime
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = SettingsRepository(application)
+    private val repository = application.appContainer().settingsRepository
 
     val settings: StateFlow<AppSettings> = repository.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())

@@ -6,6 +6,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.DeckStyle
+import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.Word
 import kotlinx.coroutines.tasks.await
@@ -39,6 +40,15 @@ class FirestoreRemoteDataSource : SyncRemoteDataSource {
                 .getOrNull()
         }
 
+    override suspend fun fetchSetting(userId: String): Setting? {
+        val doc = userDocument(userId).collection("settings").document(SETTING_DOCUMENT).get().await()
+        if (!doc.exists()) return null
+        return runCatching { doc.toObject(Setting::class.java) }
+            .onFailure { Log.e(TAG, "Bỏ qua setting lỗi ${doc.id}", it) }
+            .getOrNull()
+            ?.copy(userId = userId)
+    }
+
     override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
         val collection = userDocument(userId).collection("decks")
         for (deck in decks) {
@@ -58,6 +68,14 @@ class FirestoreRemoteDataSource : SyncRemoteDataSource {
         for (entry in entries) {
             collection.document(entry.entryId).set(entry).await()
         }
+    }
+
+    override suspend fun uploadSetting(userId: String, setting: Setting) {
+        userDocument(userId)
+            .collection("settings")
+            .document(SETTING_DOCUMENT)
+            .set(setting.copy(userId = userId))
+            .await()
     }
 
     /** Đọc Tổ theo cả schema mới (`nameDeck`) lẫn cũ (`name`), bỏ qua document không có tên. */
@@ -87,5 +105,6 @@ class FirestoreRemoteDataSource : SyncRemoteDataSource {
 
     private companion object {
         const val TAG = "FirestoreRemoteDataSource"
+        const val SETTING_DOCUMENT = "current"
     }
 }

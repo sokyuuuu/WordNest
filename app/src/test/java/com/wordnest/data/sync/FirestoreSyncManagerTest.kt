@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.wordnest.BaseDbTest
 import com.wordnest.data.local.entity.Deck
+import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.User
 import com.wordnest.data.local.entity.Word
@@ -38,6 +39,7 @@ class FirestoreSyncManagerTest : BaseDbTest() {
             deckDao = db.deckDao(),
             wordDao = db.wordDao(),
             studyHistoryDao = db.studyHistoryDao(),
+            settingDao = db.settingDao(),
             remote = remote,
         )
     }
@@ -256,6 +258,123 @@ class FirestoreSyncManagerTest : BaseDbTest() {
 
     // endregion
 
+    // region Cài đặt
+
+    @Test
+    fun push_uploadsAccountSetting() = runBlocking {
+        db.settingDao().upsert(setting(darkMode = true, updatedAt = "2026-05-01T00:00:00Z"))
+
+        manager.pushChangesToCloud(testUserId)
+
+        val uploaded = remote.settings.getValue(testUserId)
+        assertTrue(uploaded.darkMode)
+        assertEquals("2026-05-01T00:00:00Z", uploaded.updatedAt)
+    }
+
+    @Test
+    fun pull_insertsRemoteSetting() = runBlocking {
+        remote.settings[testUserId] = setting(
+            darkMode = true,
+            reminderEnable = true,
+            updatedAt = "2026-05-01T00:00:00Z",
+        )
+
+        manager.pullChangesFromCloud(testUserId)
+
+        val local = db.settingDao().getByUserId(testUserId)!!
+        assertTrue(local.darkMode)
+        assertTrue(local.reminderEnable)
+        assertEquals(testUserId, local.userId)
+    }
+
+    @Test
+    fun pull_keepsNewerLocalSetting() = runBlocking {
+        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-06-01T00:00:00Z"))
+        remote.settings[testUserId] = setting(darkMode = true, updatedAt = "2026-01-01T00:00:00Z")
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertFalse(db.settingDao().getByUserId(testUserId)!!.darkMode)
+    }
+
+    @Test
+    fun pull_overwritesOlderLocalSetting() = runBlocking {
+        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-01-01T00:00:00Z"))
+        remote.settings[testUserId] = setting(darkMode = true, updatedAt = "2026-06-01T00:00:00Z")
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertTrue(db.settingDao().getByUserId(testUserId)!!.darkMode)
+    }
+
+    @Test
+    fun pull_assignsSettingToAccountFromPath() = runBlocking {
+        remote.settings[testUserId] = setting(userId = "uid-khac", updatedAt = "2026-05-01T00:00:00Z")
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertEquals(testUserId, db.settingDao().getByUserId(testUserId)!!.userId)
+    }
+
+    @Test
+    fun migrate_movesGuestSettingToAccount() = runBlocking {
+        insertGuest()
+        db.settingDao().upsert(setting(userId = Constants.DEFAULT_USER_ID, darkMode = true))
+
+        manager.migrateFromGuestToUserAccount(
+            oldUserId = Constants.DEFAULT_USER_ID,
+            newUserId = testUserId,
+        )
+
+        assertNull(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID))
+        assertTrue(db.settingDao().getByUserId(testUserId)!!.darkMode)
+    }
+
+    @Test
+    fun migrate_keepsNewerAccountSetting() = runBlocking {
+        insertGuest()
+        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-06-01T00:00:00Z"))
+        db.settingDao().upsert(
+            setting(userId = Constants.DEFAULT_USER_ID, darkMode = true, updatedAt = "2026-01-01T00:00:00Z")
+        )
+
+        manager.migrateFromGuestToUserAccount(
+            oldUserId = Constants.DEFAULT_USER_ID,
+            newUserId = testUserId,
+        )
+
+        assertFalse(db.settingDao().getByUserId(testUserId)!!.darkMode)
+        assertNull(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID))
+    }
+
+    @Test
+    fun migrate_appliesNewerGuestSetting() = runBlocking {
+        insertGuest()
+        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-01-01T00:00:00Z"))
+        db.settingDao().upsert(
+            setting(userId = Constants.DEFAULT_USER_ID, darkMode = true, updatedAt = "2026-06-01T00:00:00Z")
+        )
+
+        manager.migrateFromGuestToUserAccount(
+            oldUserId = Constants.DEFAULT_USER_ID,
+            newUserId = testUserId,
+        )
+
+        assertTrue(db.settingDao().getByUserId(testUserId)!!.darkMode)
+        assertNull(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID))
+    }
+
+    @Test
+    fun keepSeparate_guestSettingDoesNotAppearForAccount() = runBlocking {
+        insertGuest()
+        db.settingDao().upsert(setting(userId = Constants.DEFAULT_USER_ID, darkMode = true))
+
+        assertNull(db.settingDao().getByUserId(testUserId))
+        assertTrue(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID)!!.darkMode)
+    }
+
+    // endregion
+
     private suspend fun insertGuest() {
         db.userDao().insert(
             User(
@@ -318,6 +437,18 @@ class FirestoreSyncManagerTest : BaseDbTest() {
         mode = "quiz",
         createdAt = createdAt,
     )
+
+    private fun setting(
+        userId: String = testUserId,
+        darkMode: Boolean = false,
+        reminderEnable: Boolean = false,
+        updatedAt: String = "2026-01-01T00:00:00Z",
+    ) = Setting(
+        userId = userId,
+        darkMode = darkMode,
+        reminderEnable = reminderEnable,
+        updatedAt = updatedAt,
+    )
 }
 
 /** Nguồn Cloud trong bộ nhớ, mô phỏng `users/{uid}/decks` và `users/{uid}/words`. */
@@ -326,6 +457,7 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
     val decks = linkedMapOf<String, Deck>()
     val words = linkedMapOf<String, Word>()
     val history = linkedMapOf<String, StudyHistory>()
+    val settings = linkedMapOf<String, Setting>()
     val uploadedHistoryBatches = mutableListOf<List<StudyHistory>>()
     var failFetch = false
 
@@ -344,6 +476,11 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
         return history.values.toList()
     }
 
+    override suspend fun fetchSetting(userId: String): Setting? {
+        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
+        return settings[userId]
+    }
+
     override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
         for (deck in decks) this.decks[deck.deckId] = deck
     }
@@ -355,5 +492,9 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
     override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
         uploadedHistoryBatches += entries.toList()
         for (entry in entries) this.history[entry.entryId] = entry
+    }
+
+    override suspend fun uploadSetting(userId: String, setting: Setting) {
+        settings[userId] = setting.copy(userId = userId)
     }
 }

@@ -1,6 +1,7 @@
 package com.wordnest.data.sync
 
 import com.wordnest.data.local.entity.Deck
+import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.Word
 
@@ -21,6 +22,9 @@ interface SyncRemoteDataSource {
     /** Toàn bộ lịch sử học của người dùng trên Cloud. */
     suspend fun fetchStudyHistory(userId: String): List<StudyHistory>
 
+    /** Cài đặt của người dùng trên Cloud; `null` nếu chưa từng đồng bộ. */
+    suspend fun fetchSetting(userId: String): Setting?
+
     /** Ghi đè danh sách Tổ lên Cloud theo khoá `deckId`. */
     suspend fun uploadDecks(userId: String, decks: List<Deck>)
 
@@ -29,4 +33,7 @@ interface SyncRemoteDataSource {
 
     /** Ghi danh sách lịch sử học lên Cloud theo khoá `entryId`. */
     suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>)
+
+    /** Ghi cài đặt của người dùng lên Cloud. */
+    suspend fun uploadSetting(userId: String, setting: Setting)
 }

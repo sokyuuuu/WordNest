@@ -25,7 +25,7 @@ data class Setting(
     val settingId: String = UUID.randomUUID().toString(),
 
     @ColumnInfo(name = "user_id")
-    val userId: String,
+    val userId: String = "",
 
     @ColumnInfo(name = "reminder_enable")
     val reminderEnable: Boolean = false,
@@ -40,5 +40,9 @@ data class Setting(
     val ttsEnable: Boolean = true,
 
     @ColumnInfo(name = "auto_suggest_enabled")
-    val autoSuggestEnabled: Boolean = true
+    val autoSuggestEnabled: Boolean = true,
+
+    /** Thời điểm sửa gần nhất (ISO-8601 UTC) dùng cho Last-Write-Wins khi đồng bộ. */
+    @ColumnInfo(name = "updated_at", defaultValue = "'2026-01-01T00:00:00Z'")
+    val updatedAt: String = "2026-01-01T00:00:00Z"
 )
