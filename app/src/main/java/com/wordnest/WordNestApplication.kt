@@ -21,8 +21,9 @@ class WordNestApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
-        applicationScope.launch {
-            container.seeder.seedIfEmpty()
-        }
+        // Tắt seeder dữ liệu mẫu để app bắt đầu trống hoàn toàn
+        // applicationScope.launch {
+        //     container.seeder.seedIfEmpty()
+        // }
     }
 }

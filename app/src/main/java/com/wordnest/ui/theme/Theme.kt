@@ -70,7 +70,7 @@ private val WnShapes = Shapes(
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(percent = 50),
+    extraLarge = RoundedCornerShape(28.dp),
 )
 
 /**

@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseUser
 import com.wordnest.data.auth.AuthRepository
+import com.wordnest.data.sync.FirestoreSyncManager
 import android.util.Log
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
@@ -31,8 +32,27 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     /** Người dùng hiện tại; null = chế độ khách. */
     val user: StateFlow<FirebaseUser?> = repository.user
 
+    /** userId hiện tại dùng trong app (hỗ trợ phân tách dữ liệu Room theo tài khoản). */
+    val currentUserId: StateFlow<String> = repository.currentUserId
+
+    /** Khởi tạo Sync Manager với DeckDao & WordDao lấy từ Room Database. */
+    private val db = com.wordnest.data.local.AppDatabase.getInstance(application)
+    private val syncManager = FirestoreSyncManager(
+        deckDao = db.deckDao(),
+        wordDao = db.wordDao()
+    )
+
+    /** Trạng thái đồng bộ với Cloud. */
+    val isSyncing: StateFlow<Boolean> = syncManager.isSyncing
+
     private val _loginState = MutableStateFlow<LoginUiState>(LoginUiState.Idle)
     val loginState: StateFlow<LoginUiState> = _loginState
+
+    /** Cờ báo UI hiển thị Dialog hỏi Migration dữ liệu Khách. */
+    private val _showMigrationPrompt = MutableStateFlow(false)
+    val showMigrationPrompt: StateFlow<Boolean> = _showMigrationPrompt
+
+    private var pendingFirebaseUser: FirebaseUser? = null
 
     /** Đăng nhập bằng idToken Google (được LoginScreen lấy qua Credential Manager). */
     fun signInWithGoogleIdToken(idToken: String) {
@@ -40,7 +60,18 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         _loginState.value = LoginUiState.Loading
         viewModelScope.launch {
             try {
-                repository.signInWithGoogleIdToken(idToken)
+                val firebaseUser = repository.signInWithGoogleIdToken(idToken)
+                pendingFirebaseUser = firebaseUser
+                
+                // Kiểm tra xem có dữ liệu Khách để hỏi migration không
+                val guestDeckCount = db.deckDao().countByUser("user_default")
+                if (guestDeckCount > 0) {
+                    _showMigrationPrompt.value = true
+                } else {
+                    // Không có dữ liệu khách -> Đồng bộ Cloud cho tài khoản này ngay
+                    syncManager.pushChangesToCloud(firebaseUser.uid)
+                    syncManager.pullChangesFromCloud(firebaseUser.uid)
+                }
                 _loginState.value = LoginUiState.Idle
             } catch (e: Exception) {
                 Log.e(TAG, "signInWithGoogleIdToken thất bại", e)
@@ -48,6 +79,29 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     message = e.message ?: "Đăng nhập thất bại. Vui lòng thử lại.",
                 )
             }
+        }
+    }
+
+    /** Người dùng chọn: CÓ, hãy đưa dữ liệu Khách vào tài khoản này. */
+    fun confirmMigration() {
+        val user = pendingFirebaseUser ?: return
+        _showMigrationPrompt.value = false
+        viewModelScope.launch {
+            syncManager.migrateFromGuestToUserAccount(
+                oldUserId = "user_default",
+                newUserId = user.uid
+            )
+            syncManager.pushChangesToCloud(user.uid)
+            syncManager.pullChangesFromCloud(user.uid)
+        }
+    }
+
+    /** Người dùng chọn: KHÔNG, hãy giữ riêng dữ liệu Khách. */
+    fun declineMigration() {
+        val user = pendingFirebaseUser ?: return
+        _showMigrationPrompt.value = false
+        viewModelScope.launch {
+            syncManager.pullChangesFromCloud(user.uid)
         }
     }
 

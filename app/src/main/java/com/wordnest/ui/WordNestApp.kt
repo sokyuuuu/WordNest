@@ -85,6 +85,8 @@ fun WordNestApp() {
     val deckViewModel: DeckViewModel = viewModel(
         factory = remember(app) { DeckViewModelFactory(app.appContainer().deckRepository) },
     )
+    val authViewModel: com.wordnest.viewmodel.AuthViewModel = viewModel()
+    val user by authViewModel.user.collectAsStateWithLifecycle()
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -156,6 +158,7 @@ fun WordNestApp() {
                     },
                     onOpenDeck = { deckId -> navController.navigate(deckDetailRoute(deckId)) },
                     onCreateDeck = { navController.navigate(DECK_NEW_ROUTE) },
+                    userName = user?.displayName,
                 )
             }
             composable(TopLevelRoute.Decks.route) {

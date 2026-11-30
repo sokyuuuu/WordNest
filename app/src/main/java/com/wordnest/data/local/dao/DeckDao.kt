@@ -58,6 +58,9 @@ interface DeckDao {
     @Query("SELECT * FROM Deck WHERE deck_id = :deckId AND deleted = 0 LIMIT 1")
     fun observeById(deckId: String): Flow<Deck?>
 
+    @Query("SELECT * FROM Deck WHERE deck_id = :deckId LIMIT 1")
+    suspend fun getDeckById(deckId: String): Deck?
+
     @Query("SELECT * FROM Deck WHERE user_id = :userId AND deleted = 0 ORDER BY create_at DESC")
     fun observeDecksByUser(userId: String): Flow<List<Deck>>
 
@@ -203,4 +206,10 @@ interface DeckDao {
 
     @Query("DELETE FROM Deck WHERE deck_id = :deckId")
     suspend fun deleteById(deckId: String)
+
+    @Query("UPDATE Deck SET user_id = :newUserId WHERE user_id = :oldUserId")
+    suspend fun updateUserIdBatch(oldUserId: String, newUserId: String): Int
+
+    @Query("UPDATE Deck SET user_id = :newUserId WHERE user_id = :oldUserId")
+    suspend fun migrateUserIdFromTo(oldUserId: String, newUserId: String): Int
 }
