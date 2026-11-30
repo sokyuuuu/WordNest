@@ -99,6 +99,28 @@ Hoặc build và chạy kiểm thử bằng dòng lệnh:
 
 APK debug nằm tại `app/build/outputs/apk/debug/`.
 
+### Firebase cho bản debug
+
+1. Trong Firebase Console, đăng ký ứng dụng Android với package `com.wordnest`, thêm SHA-1 của khóa ký debug (`./gradlew signingReport`) và bật nhà cung cấp Google trong Authentication.
+2. Tải lại `google-services.json` sau khi cấu hình đăng nhập rồi đặt vào `app/google-services.json`. Mỗi thành viên dùng cấu hình được nhóm cấp. File này được Git bỏ qua, còn `app/google-services.json.example` minh họa cấu trúc.
+3. Tạo cơ sở dữ liệu Cloud Firestore và dùng quy tắc trong `firestore.rules` cho dự án Firebase tương ứng. Bật Google Analytics để theo dõi sự kiện và mở Crashlytics trong Firebase Console.
+
+[Tài liệu Firebase Android](https://firebase.google.com/docs/android/setup) · [Đăng nhập Google](https://firebase.google.com/docs/auth/android/google-signin)
+
+### Kiểm thử Firebase
+
+- Chạy unit test bằng `./gradlew compileDebugKotlin testDebugUnitTest`. Với Android Emulator, khởi động Firestore Emulator trên cổng 8080 bằng lệnh bên dưới, rồi chạy `./gradlew connectedDebugAndroidTest`. Bộ test dùng hai Room DB độc lập và dự án emulator `demo-wordnest`.
+
+  ```sh
+  firebase emulators:start --only firestore --project demo-wordnest --config firebase.test.json
+  ```
+
+- Kiểm tra trên hai thiết bị bằng cùng tài khoản Google. Tạo Tổ, thêm từ và hoàn tất buổi học trên thiết bị đầu. Trên thiết bị thứ hai, đăng nhập vào bản cài sạch và kiểm tra Tổ, từ, trạng thái từ và lịch sử. Bật chế độ máy bay, sửa một từ, rồi bật lại mạng và kiểm tra bản sửa xuất hiện ở thiết bị còn lại.
+- Để mở Analytics DebugView, chạy `adb shell setprop debug.firebase.analytics.app com.wordnest`, mở app, hoàn tất một buổi học và kiểm tra `hoc_xong_buoi` cùng các tham số `so_tu`, `so_dung`, `so_sai`. Các luồng đăng nhập, tạo Tổ và sinh ví dụ AI thành công lần lượt gửi `dang_nhap`, `tao_to` và `sinh_cau_vi_du_ai`. Dùng `adb shell setprop debug.firebase.analytics.app .none.` để tắt DebugView.
+- Để kiểm thử Crashlytics trên bản debug kết nối dự án Firebase kiểm thử, vào **Cài đặt → Về WordNest → Thử Crashlytics**, xác nhận tạo lỗi và mở lại app. Kiểm tra báo cáo `WordNest Crashlytics test (debug)` trong Firebase Console.
+
+[Analytics DebugView](https://firebase.google.com/docs/analytics/debugview) · [Kiểm thử Crashlytics](https://firebase.google.com/docs/crashlytics/android/test-implementation)
+
 ## Đóng góp
 
 Đọc [`CONTRIBUTING.md`](CONTRIBUTING.md) trước khi tạo nhánh hoặc commit. Tóm tắt: không push trực tiếp vào `main`, mọi thay đổi đi qua Pull Request và cần 1 người khác duyệt.

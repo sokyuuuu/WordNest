@@ -3,6 +3,7 @@ package com.wordnest.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.wordnest.data.analytics.AnalyticsLogger
 import com.wordnest.data.repository.HistoryMode
 import com.wordnest.data.repository.HistoryResult
 import com.wordnest.data.repository.StudyHistoryRoomRepository
@@ -238,6 +239,7 @@ class StudyViewModel internal constructor(
                     totalCount = sessionWords.size,
                     wrongWords = sessionWords.filter { it.id !in knownIdSnapshot },
                 )
+                AnalyticsLogger.studyCompleted(HistoryMode.FLASHCARD, sessionWords.size, knownIdSnapshot.size)
                 _mode.value = StudyMode.FLASHCARD_RESULT
             } finally {
                 isFinishingSession = false
@@ -292,12 +294,12 @@ class StudyViewModel internal constructor(
     }
 
     fun nextQuizQuestion() {
-        if (_selected.value == null || isFinishingSession) return
+        if (_mode.value != StudyMode.QUIZ || _selected.value == null || isFinishingSession) return
         if (_quizIndex.value < questions.lastIndex) {
             _quizIndex.value++
             _selected.value = null
         } else {
-            finishQuizOrTyped("Kết quả kiểm tra", quizCorrect)
+            finishQuizOrTyped("Kết quả kiểm tra", HistoryMode.QUIZ, questions.size, quizCorrect)
         }
     }
 
@@ -337,13 +339,13 @@ class StudyViewModel internal constructor(
     }
 
     fun nextTypeWord() {
-        if (_typedCorrect.value == null || isFinishingSession) return
+        if (_mode.value != StudyMode.TYPE_IN || _typedCorrect.value == null || isFinishingSession) return
         if (_typeIndex.value < typeQueue.lastIndex) {
             _typeIndex.value++
             _typedCorrect.value = null
             refreshCurrentTypeExample()
         } else {
-            finishQuizOrTyped("Kết quả điền từ", typeCorrect)
+            finishQuizOrTyped("Kết quả điền từ", HistoryMode.TYPE_IN, typeQueue.size, typeCorrect)
         }
     }
 
@@ -359,7 +361,7 @@ class StudyViewModel internal constructor(
 
     // ================= Kết quả và thống kê =================
 
-    private fun finishQuizOrTyped(title: String, correct: Int) {
+    private fun finishQuizOrTyped(title: String, mode: HistoryMode, wordCount: Int, correct: Int) {
         if (isFinishingSession) return
         isFinishingSession = true
         viewModelScope.launch {
@@ -369,9 +371,10 @@ class StudyViewModel internal constructor(
                 _result.value = StudyResult(
                     title = title,
                     correctCount = correct,
-                    totalCount = _words.value.size,
+                    totalCount = wordCount,
                     wrongWords = wrongWords,
                 )
+                AnalyticsLogger.studyCompleted(mode, wordCount, correct)
                 _mode.value = StudyMode.QUIZ_RESULT
             } finally {
                 isFinishingSession = false

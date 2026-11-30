@@ -2,6 +2,7 @@ package com.wordnest
 
 import android.app.Application
 import android.util.Log
+import com.wordnest.data.analytics.AnalyticsLogger
 import com.wordnest.di.AppContainer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +23,7 @@ class WordNestApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        AnalyticsLogger.init(this)
         // Tắt seeder dữ liệu mẫu để app bắt đầu trống hoàn toàn
         // applicationScope.launch {
         //     container.seeder.seedIfEmpty()

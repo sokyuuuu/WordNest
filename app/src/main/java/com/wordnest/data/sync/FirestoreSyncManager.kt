@@ -3,13 +3,11 @@ package com.wordnest.data.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import androidx.room.withTransaction
+import com.wordnest.data.local.AppDatabase
 import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
-import com.wordnest.data.local.dao.DeckDao
-import com.wordnest.data.local.dao.SettingDao
-import com.wordnest.data.local.dao.StudyHistoryDao
-import com.wordnest.data.local.dao.UserDao
-import com.wordnest.data.local.dao.WordDao
 import com.wordnest.data.local.entity.User
 import com.wordnest.util.Constants
 import kotlinx.coroutines.CancellationException
@@ -18,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,6 +25,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -55,15 +54,17 @@ internal fun isRemoteNewer(remoteUpdatedAt: String, localUpdatedAt: String): Boo
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class FirestoreSyncManager(
     private val appContext: Context,
-    private val userDao: UserDao,
-    private val deckDao: DeckDao,
-    private val wordDao: WordDao,
-    private val studyHistoryDao: StudyHistoryDao,
-    private val settingDao: SettingDao,
+    private val database: AppDatabase,
     private val remote: SyncRemoteDataSource = FirestoreRemoteDataSource(),
     private val pushDebounceMs: Long = PUSH_DEBOUNCE_MS,
     private val pullDebounceMs: Long = PULL_DEBOUNCE_MS,
 ) {
+    private val userDao = database.userDao()
+    private val deckDao = database.deckDao()
+    private val wordDao = database.wordDao()
+    private val studyHistoryDao = database.studyHistoryDao()
+    private val settingDao = database.settingDao()
+
     private val TAG = "FirestoreSyncManager"
 
     /** `entryId` đã có trên Cloud trong phiên chạy này, tránh ghi lại toàn bộ lịch sử mỗi lần. */
@@ -83,7 +84,10 @@ class FirestoreSyncManager(
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing
 
-    /** Lần đồng bộ gần nhất bị lỗi (mất mạng, Cloud không khả dụng...). */
+    private val _isOffline = MutableStateFlow(false)
+    val isOffline: StateFlow<Boolean> = _isOffline
+
+    /** Lần đồng bộ gần nhất bị lỗi khi kết nối máy chủ. */
     private val _syncError = MutableStateFlow(false)
     val syncError: StateFlow<Boolean> = _syncError
 
@@ -98,111 +102,83 @@ class FirestoreSyncManager(
         backgroundScope.launch { block() }
     }
 
-    /**
-     * Vòng đồng bộ tự động: kéo dữ liệu về khi có mạng hoặc khi Cloud thay đổi (listener thời gian thực),
-     * rồi đẩy lên Cloud sau mỗi thay đổi trong Room (gom lại theo [PUSH_DEBOUNCE_MS]).
-     * Khi đổi/đăng xuất tài khoản, vòng cũ bị hủy.
-     */
     suspend fun runAutoSync(currentUserId: StateFlow<String>) {
-        currentUserId
-            .collectLatest { uid ->
-                if (uid == Constants.DEFAULT_USER_ID) return@collectLatest
-                coroutineScope {
-                    launch {
-                        merge(
-                            networkAvailable(),
-                            remote.observeRemoteChanges(uid),
-                        )
-                            .debounce(pullDebounceMs)
-                            .collect { syncWithCloud(uid) }
-                    }
-                    combine(
-                        deckDao.observeAllDecksByUser(uid),
-                        wordDao.observeAllWordsByUser(uid),
-                        studyHistoryDao.observeAllHistoryByUser(uid),
-                        settingDao.observeByUserId(uid),
-                    ) { _, _, _, _ -> Unit }
-                        .debounce(pushDebounceMs)
-                        .collect { pushChangesToCloud(uid) }
-                }
-            }
+        runAutoSync(currentUserId, connectionChanges())
     }
 
-    /** Phát tín hiệu mỗi khi có mạng (kể cả ngay lúc đăng ký nếu đang online). */
-    private fun networkAvailable(): Flow<Unit> = callbackFlow {
+    internal suspend fun runAutoSync(currentUserId: StateFlow<String>, connectivity: Flow<Boolean>) {
+        currentUserId.collectLatest { uid ->
+            _lastSyncedAt.value = null
+            _syncError.value = false
+            _isOffline.value = false
+            if (uid == Constants.DEFAULT_USER_ID) return@collectLatest
+            ensureAccount(uid)
+
+            connectivity.distinctUntilChanged().collectLatest { online ->
+                _isOffline.value = !online
+                if (!online) return@collectLatest
+
+                val localChanges = combine(
+                    deckDao.observeAllDecksByUser(uid).distinctUntilChanged(),
+                    wordDao.observeAllWordsByUser(uid).distinctUntilChanged(),
+                    studyHistoryDao.observeAllHistoryByUser(uid).distinctUntilChanged(),
+                    settingDao.observeByUserId(uid).distinctUntilChanged(),
+                ) { _, _, _, _ -> Unit }.debounce(pushDebounceMs)
+
+                merge(flowOf(Unit), remote.observeRemoteChanges(uid).debounce(pullDebounceMs), localChanges)
+                    .collect { syncWithCloud(uid) }
+            }
+        }
+    }
+
+    private fun connectionChanges(): Flow<Boolean> = callbackFlow {
         val manager = appContext.getSystemService(ConnectivityManager::class.java)
+        fun reportConnection() {
+            val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities)
+            trySend(capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+        }
+
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                trySend(Unit)
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                trySend(capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+            }
+
+            override fun onLost(network: Network) {
+                reportConnection()
             }
         }
         manager.registerDefaultNetworkCallback(callback)
+        reportConnection()
         awaitClose { manager.unregisterNetworkCallback(callback) }
     }
 
-    /**
-     * Kéo dữ liệu mới nhất rồi đẩy các thay đổi local còn tồn đọng.
-     * Dùng khi có mạng trở lại hoặc khi Cloud báo thay đổi.
-     * Trả về `false` nếu một trong hai chiều thất bại.
-     */
-    suspend fun syncWithCloud(userId: String): Boolean {
-        val pulled = pullChangesFromCloud(userId)
-        val pushed = pushChangesToCloud(userId)
-        // Chỉ coi là đồng bộ thành công khi cả kéo và đẩy đều thành công.
-        _syncError.value = !(pulled && pushed)
-        if (pulled && pushed) _lastSyncedAt.value = Instant.now()
-        return pulled && pushed
+    suspend fun syncWithCloud(userId: String): Boolean = runSync {
+        pullFromCloud(userId)
+        try {
+            pushToCloud(userId)
+        } catch (_: RemoteVersionChangedException) {
+            // Another device wrote after our pull. Merge its version before retrying.
+            pullFromCloud(userId)
+            pushToCloud(userId)
+        }
     }
 
-    /**
-     * Đẩy dữ liệu từ Room lên Firestore, kể cả bản ghi đã xoá mềm (cờ `deleted`).
-     * Trả về `false` nếu Cloud không khả dụng để lần đồng bộ sau thử lại.
-     */
-    suspend fun pushChangesToCloud(userId: String): Boolean = syncMutex.withLock {
+    internal suspend fun pushChangesToCloud(userId: String): Boolean = runSync { pushToCloud(userId) }
+
+    internal suspend fun pullChangesFromCloud(userId: String): Boolean = runSync { pullFromCloud(userId) }
+
+    private suspend fun runSync(sync: suspend () -> Unit): Boolean = syncMutex.withLock {
+        if (_isOffline.value) return@withLock false
         _isSyncing.value = true
         try {
-            // Chỉ đẩy bản ghi mới hơn/khác bản đã biết trên Cloud; dữ liệu vừa kéo về sẽ không bị đẩy ngược.
-            val deckVersions = versionsFor(cloudDeckVersions, userId)
-            val changedDecks = deckDao.getAllDecksByUser(userId)
-                .filter { deckVersions[it.deckId] != it.updatedAt }
-            if (changedDecks.isNotEmpty()) {
-                remote.uploadDecks(userId, changedDecks)
-                changedDecks.forEach { deckVersions[it.deckId] = it.updatedAt }
-                Log.d(TAG, "Đã đẩy ${changedDecks.size} decks lên cloud cho user $userId")
-            }
-
-            val wordVersions = versionsFor(cloudWordVersions, userId)
-            val changedWords = wordDao.getAllWordsByUser(userId)
-                .filter { wordVersions[it.wordId] != it.updatedAt }
-            if (changedWords.isNotEmpty()) {
-                remote.uploadWords(userId, changedWords)
-                changedWords.forEach { wordVersions[it.wordId] = it.updatedAt }
-                Log.d(TAG, "Đã đẩy ${changedWords.size} words lên cloud cho user $userId")
-            }
-
-            // Lịch sử học chỉ thêm mới, nên chỉ đẩy các bản ghi chưa có trên Cloud trong phiên này.
-            val history = studyHistoryDao.getAllHistoryByUser(userId)
-            val pushedEntryIds = pushedHistoryEntryIds.getOrPut(userId) { mutableSetOf() }
-            val pendingHistory = history.filter { it.entryId !in pushedEntryIds }
-            if (pendingHistory.isNotEmpty()) {
-                remote.uploadStudyHistory(userId, pendingHistory)
-                pushedEntryIds += pendingHistory.map { it.entryId }
-                Log.d(TAG, "Đã đẩy ${pendingHistory.size} history lên cloud cho user $userId")
-            }
-
-            val setting = settingDao.getByUserId(userId)
-            if (setting != null && cloudSettingVersions[userId] != setting.updatedAt) {
-                remote.uploadSetting(userId, setting)
-                cloudSettingVersions[userId] = setting.updatedAt
-                Log.d(TAG, "Đã đẩy setting lên cloud cho user $userId")
-            }
+            sync()
             _syncError.value = false
             _lastSyncedAt.value = Instant.now()
             true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Lỗi push changes lên cloud", e)
+            Log.e(TAG, "Lỗi đồng bộ", e)
             _syncError.value = true
             false
         } finally {
@@ -210,79 +186,93 @@ class FirestoreSyncManager(
         }
     }
 
-    /**
-     * Kéo dữ liệu từ Cloud về Room.
-     */
-    suspend fun pullChangesFromCloud(userId: String): Boolean = syncMutex.withLock {
-        _isSyncing.value = true
-        try {
+    private suspend fun pushToCloud(userId: String) {
+        val deckVersions = versionsFor(cloudDeckVersions, userId)
+        val changedDecks = deckDao.getAllDecksByUser(userId)
+            .filter { canUpload(it.updatedAt, deckVersions[it.deckId]) }
+        if (changedDecks.isNotEmpty()) {
+            remote.uploadDecks(userId, changedDecks)
+            changedDecks.forEach { deckVersions[it.deckId] = it.updatedAt }
+        }
+
+        val wordVersions = versionsFor(cloudWordVersions, userId)
+        val changedWords = wordDao.getAllWordsByUser(userId)
+            .filter { canUpload(it.updatedAt, wordVersions[it.wordId]) }
+        if (changedWords.isNotEmpty()) {
+            remote.uploadWords(userId, changedWords)
+            changedWords.forEach { wordVersions[it.wordId] = it.updatedAt }
+        }
+
+        val pushedEntryIds = pushedHistoryEntryIds.getOrPut(userId) { mutableSetOf() }
+        val pendingHistory = studyHistoryDao.getAllHistoryByUser(userId)
+            .filter { it.entryId !in pushedEntryIds }
+        if (pendingHistory.isNotEmpty()) {
+            remote.uploadStudyHistory(userId, pendingHistory)
+            pushedEntryIds += pendingHistory.map { it.entryId }
+        }
+
+        val setting = settingDao.getByUserId(userId)
+        if (setting != null && canUpload(setting.updatedAt, cloudSettingVersions[userId])) {
+            remote.uploadSetting(userId, setting)
+            cloudSettingVersions[userId] = setting.updatedAt
+        }
+    }
+
+    private fun canUpload(localVersion: String, cloudVersion: String?): Boolean =
+        cloudVersion == null || isRemoteNewer(localVersion, cloudVersion)
+
+    private suspend fun pullFromCloud(userId: String) {
+        val remoteDecks = remote.fetchDecks(userId)
+        val remoteWords = remote.fetchWords(userId)
+        val remoteHistory = remote.fetchStudyHistory(userId)
+        val remoteSetting = remote.fetchSetting(userId)
+
+        database.withTransaction {
             ensureUserRow(userId)
-
-            // 1. Kéo Decks (bản ghi lỗi đã bị nguồn Cloud bỏ qua, không dừng cả quá trình)
-            val remoteDecks = remote.fetchDecks(userId)
-            val deckVersions = versionsFor(cloudDeckVersions, userId)
-            for (remoteDeck in remoteDecks) {
-                val localDeck = deckDao.getByIdIncludingDeleted(remoteDeck.deckId)
-                if (localDeck == null || isRemoteNewer(remoteDeck.updatedAt, localDeck.updatedAt)) {
-                    deckDao.insert(remoteDeck)
+            for (deck in remoteDecks) {
+                val local = deckDao.getByIdIncludingDeleted(deck.deckId)
+                if (local == null) {
+                    deckDao.insert(deck)
+                } else if (local.userId == userId && isRemoteNewer(deck.updatedAt, local.updatedAt)) {
+                    deckDao.update(deck)
                 }
-                // Ghi nhớ phiên bản trên Cloud để lượt đẩy sau không ghi ngược bản vừa kéo.
-                deckVersions[remoteDeck.deckId] = remoteDeck.updatedAt
             }
 
-            // 2. Kéo Words
-            val remoteWords = remote.fetchWords(userId)
-            val wordVersions = versionsFor(cloudWordVersions, userId)
-            for (remoteWord in remoteWords) {
-                val localWord = wordDao.getByIdIncludingDeleted(remoteWord.wordId)
-                if (localWord == null || isRemoteNewer(remoteWord.updatedAt, localWord.updatedAt)) {
-                    wordDao.insert(remoteWord)
+            val ownedDeckIds = deckDao.getAllDecksByUser(userId).mapTo(mutableSetOf()) { it.deckId }
+            for (word in remoteWords) {
+                if (word.deckId !in ownedDeckIds) continue
+                val local = wordDao.getByIdIncludingDeleted(word.wordId)
+                if (local == null) {
+                    wordDao.insert(word)
+                } else if (local.deckId in ownedDeckIds && isRemoteNewer(word.updatedAt, local.updatedAt)) {
+                    wordDao.update(word)
                 }
-                wordVersions[remoteWord.wordId] = remoteWord.updatedAt
             }
-            // 3. Kéo lịch sử học; bỏ qua bản ghi trỏ tới từ không có trên máy (tránh vi phạm khoá ngoại).
-            val remoteHistory = remote.fetchStudyHistory(userId)
-            var importedHistory = 0
+
             if (remoteHistory.isNotEmpty()) {
                 val localWordIds = wordDao.getAllWordsByUser(userId).mapTo(mutableSetOf()) { it.wordId }
-                val pushedEntryIds = pushedHistoryEntryIds.getOrPut(userId) { mutableSetOf() }
-                // Lịch sử đã có trên Cloud coi như đã đồng bộ, không đẩy lại.
-                remoteHistory.filter { it.wordId in localWordIds }
-                    .forEach { pushedEntryIds += it.entryId }
-
                 val localHistoryIds = studyHistoryDao.getAllHistoryByUser(userId)
                     .mapTo(mutableSetOf()) { it.entryId }
                 val importable = remoteHistory.filter {
                     it.wordId in localWordIds && it.entryId !in localHistoryIds
                 }
-                if (importable.isNotEmpty()) {
-                    studyHistoryDao.insertAll(importable)
-                    importedHistory = importable.size
-                }
+                if (importable.isNotEmpty()) studyHistoryDao.insertAll(importable)
             }
-            Log.d(TAG, "Đã kéo ${remoteDecks.size} decks, ${remoteWords.size} words và $importedHistory history từ cloud")
 
-            // 4. Kéo cài đặt (Last-Write-Wins theo updated_at)
-            val remoteSetting = remote.fetchSetting(userId)
             if (remoteSetting != null) {
-                val localSetting = settingDao.getByUserId(userId)
-                if (localSetting == null || isRemoteNewer(remoteSetting.updatedAt, localSetting.updatedAt)) {
+                val local = settingDao.getByUserId(userId)
+                if (local == null || isRemoteNewer(remoteSetting.updatedAt, local.updatedAt)) {
                     settingDao.upsert(remoteSetting.copy(userId = userId))
-                    Log.d(TAG, "Đã kéo setting từ cloud cho user $userId")
                 }
-                cloudSettingVersions[userId] = remoteSetting.updatedAt
             }
-            _lastSyncedAt.value = Instant.now()
-            true
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Lỗi pull changes từ cloud", e)
-            _syncError.value = true
-            false
-        } finally {
-            _isSyncing.value = false
         }
+
+        // Only mark cloud versions after the Room transaction commits.
+        cloudDeckVersions[userId] = remoteDecks.associate { it.deckId to it.updatedAt }.toMutableMap()
+        cloudWordVersions[userId] = remoteWords.associate { it.wordId to it.updatedAt }.toMutableMap()
+        pushedHistoryEntryIds[userId] = remoteHistory.mapTo(mutableSetOf()) { it.entryId }
+        if (remoteSetting == null) cloudSettingVersions.remove(userId)
+        else cloudSettingVersions[userId] = remoteSetting.updatedAt
     }
 
     /**
@@ -294,10 +284,11 @@ class FirestoreSyncManager(
         newUserId: String
     ) = syncMutex.withLock {
         try {
-            ensureUserRow(newUserId)
-            val deckUpdated = deckDao.migrateUserIdFromTo(oldUserId, newUserId)
-            Log.d(TAG, "Đã cập nhật $deckUpdated Deck user_id từ $oldUserId sang $newUserId")
-            migrateSetting(oldUserId, newUserId)
+            database.withTransaction {
+                ensureUserRow(newUserId)
+                deckDao.migrateUserIdFromTo(oldUserId, newUserId)
+                migrateSetting(oldUserId, newUserId)
+            }
             Log.d(TAG, "Migration từ Khách -> Tài khoản $newUserId hoàn tất thành công")
         } catch (e: CancellationException) {
             throw e
@@ -336,12 +327,17 @@ class FirestoreSyncManager(
         userId: String,
     ): MutableMap<String, String> = store.getOrPut(userId) { mutableMapOf() }
 
+    internal suspend fun ensureAccount(userId: String) = database.withTransaction {
+        ensureUserRow(userId)
+    }
+
     /** Khóa ngoại Deck → User yêu cầu có bản ghi User cho uid trước khi ghi Tổ. */
     private suspend fun ensureUserRow(userId: String) {
         if (userDao.getById(userId) != null) return
         // FirebaseAuth có thể chưa sẵn sàng (test/Robolectric): vẫn tạo User với email dự phòng.
         val account = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
-        userDao.insert(
+            ?.takeIf { it.uid == userId }
+        userDao.insertIfAbsent(
             User(
                 userId = userId,
                 email = account?.email ?: "$userId@wordnest.local",

@@ -1,5 +1,6 @@
 package com.wordnest.data.repository
 
+import com.wordnest.data.analytics.AnalyticsLogger
 import com.wordnest.data.local.dao.DeckDao
 import com.wordnest.data.local.dao.DeckWithStats
 import com.wordnest.data.local.dao.DeckWithWords
@@ -81,6 +82,7 @@ class DeckRepository(
             deleted = false
         )
         deckDao.insert(deck)
+        AnalyticsLogger.deckCreated()
         deck
     }
 

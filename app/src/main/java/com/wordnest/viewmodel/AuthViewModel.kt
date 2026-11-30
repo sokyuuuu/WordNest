@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseUser
-import com.wordnest.data.auth.AuthRepository
 import com.wordnest.data.sync.FirestoreSyncManager
 import com.wordnest.di.appContainer
 import android.util.Log
@@ -31,6 +30,7 @@ sealed interface LoginUiState {
 data class SyncUiState(
     val isSyncing: Boolean = false,
     val hasError: Boolean = false,
+    val isOffline: Boolean = false,
     val lastSyncedAt: Instant? = null,
 )
 
@@ -40,7 +40,7 @@ data class SyncUiState(
  */
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repository = AuthRepository(application)
+    private val repository = application.appContainer().authRepository
 
     /** Người dùng hiện tại; null = chế độ khách. */
     val user: StateFlow<FirebaseUser?> = repository.user
@@ -56,8 +56,9 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         syncManager.isSyncing,
         syncManager.syncError,
         syncManager.lastSyncedAt,
-    ) { isSyncing, hasError, lastSyncedAt ->
-        SyncUiState(isSyncing = isSyncing, hasError = hasError, lastSyncedAt = lastSyncedAt)
+        syncManager.isOffline,
+    ) { isSyncing, hasError, lastSyncedAt, isOffline ->
+        SyncUiState(isSyncing, hasError, isOffline, lastSyncedAt)
     }.stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
@@ -80,10 +81,11 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 val firebaseUser = repository.signInWithGoogleIdToken(idToken)
+                syncManager.ensureAccount(firebaseUser.uid)
                 pendingFirebaseUser = firebaseUser
                 
                 // Kiểm tra xem có dữ liệu Khách để hỏi migration không
-                val guestDeckCount = db.deckDao().countByUser("user_default")
+                val guestDeckCount = db.deckDao().countByUser(Constants.DEFAULT_USER_ID)
                 if (guestDeckCount > 0) {
                     _showMigrationPrompt.value = true
                 } else {
@@ -109,7 +111,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         _showMigrationPrompt.value = false
         syncManager.runInBackground {
             syncManager.migrateFromGuestToUserAccount(
-                oldUserId = "user_default",
+                oldUserId = Constants.DEFAULT_USER_ID,
                 newUserId = user.uid
             )
             // Kéo trước để nhận bản Cloud mới hơn, rồi đẩy dữ liệu vừa gộp.
