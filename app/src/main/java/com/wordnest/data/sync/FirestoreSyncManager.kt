@@ -4,17 +4,11 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
-import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.firestore.DocumentSnapshot
-import com.google.firebase.firestore.FirebaseFirestore
 import com.wordnest.data.local.dao.DeckDao
 import com.wordnest.data.local.dao.UserDao
 import com.wordnest.data.local.dao.WordDao
-import com.wordnest.data.local.entity.Deck
-import com.wordnest.data.local.entity.DeckStyle
 import com.wordnest.data.local.entity.User
-import com.wordnest.data.local.entity.Word
 import com.wordnest.util.Constants
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +25,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import java.time.Instant
 
 /** Thời gian chờ sau thay đổi cuối cùng trước khi đẩy lên Cloud. */
@@ -55,9 +48,9 @@ class FirestoreSyncManager(
     private val appContext: Context,
     private val userDao: UserDao,
     private val deckDao: DeckDao,
-    private val wordDao: WordDao
+    private val wordDao: WordDao,
+    private val remote: SyncRemoteDataSource = FirestoreRemoteDataSource(),
 ) {
-    private val db = FirebaseFirestore.getInstance()
     private val TAG = "FirestoreSyncManager"
 
     private val _isSyncing = MutableStateFlow(false)
@@ -109,17 +102,11 @@ class FirestoreSyncManager(
         _isSyncing.value = true
         try {
             val decks = deckDao.getAllDecksByUser(userId)
-            val deckCollection = db.collection("users").document(userId).collection("decks")
-            for (deck in decks) {
-                deckCollection.document(deck.deckId).set(deck).await()
-            }
+            remote.uploadDecks(userId, decks)
             Log.d(TAG, "Đã đẩy ${decks.size} decks lên cloud cho user $userId")
 
             val words = wordDao.getAllWordsByUser(userId)
-            val wordCollection = db.collection("users").document(userId).collection("words")
-            for (word in words) {
-                wordCollection.document(word.wordId).set(word).await()
-            }
+            remote.uploadWords(userId, words)
             Log.d(TAG, "Đã đẩy ${words.size} words lên cloud cho user $userId")
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi push changes lên cloud", e)
@@ -136,11 +123,9 @@ class FirestoreSyncManager(
         try {
             ensureUserRow(userId)
 
-            // 1. Kéo Decks (mỗi document lỗi chỉ bị bỏ qua, không dừng cả quá trình)
-            val deckCollection = db.collection("users").document(userId).collection("decks")
-            val deckSnapshot = deckCollection.get().await()
-            for (doc in deckSnapshot.documents) {
-                val remoteDeck = doc.toDeckOrNull(userId) ?: continue
+            // 1. Kéo Decks (bản ghi lỗi đã bị nguồn Cloud bỏ qua, không dừng cả quá trình)
+            val remoteDecks = remote.fetchDecks(userId)
+            for (remoteDeck in remoteDecks) {
                 val localDeck = deckDao.getByIdIncludingDeleted(remoteDeck.deckId)
                 if (localDeck == null || isRemoteNewer(remoteDeck.updatedAt, localDeck.updatedAt)) {
                     deckDao.insert(remoteDeck)
@@ -148,18 +133,14 @@ class FirestoreSyncManager(
             }
 
             // 2. Kéo Words
-            val wordCollection = db.collection("users").document(userId).collection("words")
-            val wordSnapshot = wordCollection.get().await()
-            for (doc in wordSnapshot.documents) {
-                val remoteWord = runCatching { doc.toObject(Word::class.java) }
-                    .onFailure { Log.e(TAG, "Bỏ qua word lỗi ${doc.id}", it) }
-                    .getOrNull() ?: continue
+            val remoteWords = remote.fetchWords(userId)
+            for (remoteWord in remoteWords) {
                 val localWord = wordDao.getByIdIncludingDeleted(remoteWord.wordId)
                 if (localWord == null || isRemoteNewer(remoteWord.updatedAt, localWord.updatedAt)) {
                     wordDao.insert(remoteWord)
                 }
             }
-            Log.d(TAG, "Đã kéo ${deckSnapshot.size()} decks và ${wordSnapshot.size()} words từ cloud")
+            Log.d(TAG, "Đã kéo ${remoteDecks.size} decks và ${remoteWords.size} words từ cloud")
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi pull changes từ cloud", e)
         } finally {
@@ -188,7 +169,8 @@ class FirestoreSyncManager(
     /** Khóa ngoại Deck → User yêu cầu có bản ghi User cho uid trước khi ghi Tổ. */
     private suspend fun ensureUserRow(userId: String) {
         if (userDao.getById(userId) != null) return
-        val account = FirebaseAuth.getInstance().currentUser
+        // FirebaseAuth có thể chưa sẵn sàng (test/Robolectric): vẫn tạo User với email dự phòng.
+        val account = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
         userDao.insert(
             User(
                 userId = userId,
@@ -199,27 +181,4 @@ class FirestoreSyncManager(
         )
     }
 
-    private fun DocumentSnapshot.toDeckOrNull(uid: String): Deck? {
-        val name = getString("nameDeck") ?: getString("name") ?: return null
-        val createdAt = timestampText("createAt") ?: timestampText("createdAt") ?: ""
-        return Deck(
-            deckId = id,
-            userId = uid,
-            nameDeck = name,
-            description = getString("description"),
-            createAt = createdAt,
-            icon = getString("icon") ?: DeckStyle.DEFAULT_ICON,
-            color = getString("color") ?: DeckStyle.DEFAULT_COLOR,
-            updatedAt = timestampText("updatedAt") ?: createdAt,
-            deleted = getBoolean("deleted") ?: false,
-        )
-    }
-
-    /** Đọc trường thời gian dù Firestore lưu dạng chuỗi ISO hay Timestamp. */
-    private fun DocumentSnapshot.timestampText(field: String): String? =
-        when (val value = get(field)) {
-            is String -> value
-            is Timestamp -> Instant.ofEpochSecond(value.seconds, value.nanoseconds.toLong()).toString()
-            else -> null
-        }
 }

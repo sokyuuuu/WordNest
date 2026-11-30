@@ -1,0 +1,251 @@
+package com.wordnest.data.sync
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.wordnest.BaseDbTest
+import com.wordnest.data.local.entity.Deck
+import com.wordnest.data.local.entity.User
+import com.wordnest.data.local.entity.Word
+import com.wordnest.util.Constants
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/**
+ * Kiểm thử logic đồng bộ (push/pull/gộp/xoá mềm) với Room in-memory và một nguồn Cloud giả lập,
+ * không phụ thuộc Firestore thật.
+ */
+@RunWith(RobolectricTestRunner::class)
+class FirestoreSyncManagerTest : BaseDbTest() {
+
+    private lateinit var remote: FakeSyncRemoteDataSource
+    private lateinit var manager: FirestoreSyncManager
+
+    @Before
+    fun setUpManager() {
+        remote = FakeSyncRemoteDataSource()
+        manager = FirestoreSyncManager(
+            appContext = ApplicationProvider.getApplicationContext<Context>(),
+            userDao = db.userDao(),
+            deckDao = db.deckDao(),
+            wordDao = db.wordDao(),
+            remote = remote,
+        )
+    }
+
+    // region Đẩy dữ liệu lên Cloud
+
+    @Test
+    fun push_uploadsDecksAndWords_includingSoftDeleted() = runBlocking {
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.deckDao().insert(deck("d2", updatedAt = "2026-01-02T00:00:00Z", deleted = true))
+        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("w2", "d2", updatedAt = "2026-01-02T00:00:00Z", deleted = true))
+
+        manager.pushChangesToCloud(testUserId)
+
+        assertEquals(setOf("d1", "d2"), remote.decks.keys)
+        assertFalse(remote.decks.getValue("d1").deleted)
+        assertTrue("Tổ đã xoá mềm vẫn phải được đẩy lên Cloud", remote.decks.getValue("d2").deleted)
+
+        assertEquals(setOf("w1", "w2"), remote.words.keys)
+        assertTrue("Từ đã xoá mềm vẫn phải được đẩy lên Cloud", remote.words.getValue("w2").deleted)
+        assertFalse(manager.isSyncing.value)
+    }
+
+    @Test
+    fun push_onlyUploadsRecordsOfGivenAccount() = runBlocking {
+        db.userDao().insert(User(userId = "other-user", email = "other@wordnest.app", createAt = "2026-01-01T00:00:00Z"))
+        db.deckDao().insert(deck("d-mine", updatedAt = "2026-01-01T00:00:00Z"))
+        db.deckDao().insert(deck("d-other", userId = "other-user", updatedAt = "2026-01-01T00:00:00Z"))
+
+        manager.pushChangesToCloud(testUserId)
+
+        assertEquals(setOf("d-mine"), remote.decks.keys)
+    }
+
+    // endregion
+
+    // region Kéo dữ liệu từ Cloud
+
+    @Test
+    fun pull_insertsRecordsMissingLocally() = runBlocking {
+        remote.decks["d1"] = deck("d1", name = "Từ Cloud", updatedAt = "2026-01-01T00:00:00Z")
+        remote.words["w1"] = word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z")
+
+        manager.pullChangesFromCloud(testUserId)
+
+        val localDeck = db.deckDao().getByIdIncludingDeleted("d1")
+        assertNotNull(localDeck)
+        assertEquals("Từ Cloud", localDeck!!.nameDeck)
+        assertNotNull(db.wordDao().getByIdIncludingDeleted("w1"))
+        assertFalse(manager.isSyncing.value)
+    }
+
+    @Test
+    fun pull_overwritesOlderLocalRecords() = runBlocking {
+        db.deckDao().insert(deck("d1", name = "Bản cũ", updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("w1", "d1", term = "cũ", updatedAt = "2026-01-01T00:00:00Z"))
+        remote.decks["d1"] = deck("d1", name = "Bản mới", updatedAt = "2026-02-01T00:00:00Z")
+        remote.words["w1"] = word("w1", "d1", term = "mới", updatedAt = "2026-02-01T00:00:00Z")
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertEquals("Bản mới", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
+        assertEquals("mới", db.wordDao().getByIdIncludingDeleted("w1")!!.term)
+    }
+
+    @Test
+    fun pull_keepsNewerLocalRecords() = runBlocking {
+        db.deckDao().insert(deck("d1", name = "Bản local mới", updatedAt = "2026-03-01T00:00:00Z"))
+        db.wordDao().insert(word("w1", "d1", term = "local mới", updatedAt = "2026-03-01T00:00:00Z"))
+        remote.decks["d1"] = deck("d1", name = "Bản Cloud cũ", updatedAt = "2026-01-01T00:00:00Z")
+        remote.words["w1"] = word("w1", "d1", term = "cloud cũ", updatedAt = "2026-01-01T00:00:00Z")
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertEquals("Bản local mới", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
+        assertEquals("local mới", db.wordDao().getByIdIncludingDeleted("w1")!!.term)
+    }
+
+    @Test
+    fun pull_appliesSoftDeleteFromCloud() = runBlocking {
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
+        remote.decks["d1"] = deck("d1", updatedAt = "2026-02-01T00:00:00Z", deleted = true)
+        remote.words["w1"] = word("w1", "d1", updatedAt = "2026-02-01T00:00:00Z", deleted = true)
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertTrue(db.deckDao().getByIdIncludingDeleted("d1")!!.deleted)
+        assertTrue(db.wordDao().getByIdIncludingDeleted("w1")!!.deleted)
+        // Bản ghi đã xoá mềm không hiện ở truy vấn thường.
+        assertNull(db.deckDao().getById("d1"))
+        assertNull(db.wordDao().getById("w1"))
+    }
+
+    @Test
+    fun pull_doesNotThrow_whenCloudUnavailable() = runBlocking {
+        remote.failFetch = true
+
+        manager.pullChangesFromCloud(testUserId)
+
+        assertFalse(manager.isSyncing.value)
+    }
+
+    // endregion
+
+    // region Gộp dữ liệu khách vào tài khoản
+
+    @Test
+    fun migrate_movesGuestDecksToAccount() = runBlocking {
+        insertGuest()
+        db.deckDao().insert(deck("guest-d", userId = Constants.DEFAULT_USER_ID, updatedAt = "2026-01-01T00:00:00Z"))
+        db.wordDao().insert(word("guest-w", "guest-d", updatedAt = "2026-01-01T00:00:00Z"))
+
+        manager.migrateFromGuestToUserAccount(
+            oldUserId = Constants.DEFAULT_USER_ID,
+            newUserId = testUserId,
+        )
+
+        assertEquals(testUserId, db.deckDao().getByIdIncludingDeleted("guest-d")!!.userId)
+        assertTrue(db.deckDao().getAllDecksByUser(Constants.DEFAULT_USER_ID).isEmpty())
+        // Từ đi theo Tổ vì chỉ tham chiếu deck_id.
+        assertNotNull(db.wordDao().getByIdIncludingDeleted("guest-w"))
+    }
+
+    @Test
+    fun migrate_createsUserRowForAccount() = runBlocking {
+        val newUserId = "new-account-uid"
+
+        manager.migrateFromGuestToUserAccount(newUserId = newUserId)
+
+        assertNotNull(db.userDao().getById(newUserId))
+    }
+
+    @Test
+    fun keepSeparate_guestDeckDoesNotAppearForAccount() = runBlocking {
+        insertGuest()
+        db.deckDao().insert(deck("guest-d", userId = Constants.DEFAULT_USER_ID, updatedAt = "2026-01-01T00:00:00Z"))
+
+        assertTrue(db.deckDao().getAllDecksByUser(testUserId).isEmpty())
+        assertEquals(listOf("guest-d"), db.deckDao().getAllDecksByUser(Constants.DEFAULT_USER_ID).map { it.deckId })
+    }
+
+    // endregion
+
+    private suspend fun insertGuest() {
+        db.userDao().insert(
+            User(
+                userId = Constants.DEFAULT_USER_ID,
+                email = "guest@wordnest.local",
+                createAt = "2026-01-01T00:00:00Z",
+            )
+        )
+    }
+
+    private fun deck(
+        id: String,
+        userId: String = testUserId,
+        name: String = "Tổ $id",
+        updatedAt: String,
+        deleted: Boolean = false,
+    ) = Deck(
+        deckId = id,
+        userId = userId,
+        nameDeck = name,
+        description = null,
+        createAt = updatedAt,
+        updatedAt = updatedAt,
+        deleted = deleted,
+    )
+
+    private fun word(
+        id: String,
+        deckId: String,
+        term: String = "term-$id",
+        updatedAt: String,
+        deleted: Boolean = false,
+    ) = Word(
+        wordId = id,
+        deckId = deckId,
+        term = term,
+        meaning = "nghĩa $id",
+        createAt = updatedAt,
+        updatedAt = updatedAt,
+        deleted = deleted,
+    )
+}
+
+/** Nguồn Cloud trong bộ nhớ, mô phỏng `users/{uid}/decks` và `users/{uid}/words`. */
+private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
+
+    val decks = linkedMapOf<String, Deck>()
+    val words = linkedMapOf<String, Word>()
+    var failFetch = false
+
+    override suspend fun fetchDecks(userId: String): List<Deck> {
+        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
+        return decks.values.filter { it.userId == userId }
+    }
+
+    override suspend fun fetchWords(userId: String): List<Word> {
+        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
+        return words.values.toList()
+    }
+
+    override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
+        for (deck in decks) this.decks[deck.deckId] = deck
+    }
+
+    override suspend fun uploadWords(userId: String, words: List<Word>) {
+        for (word in words) this.words[word.wordId] = word
+    }
+}
