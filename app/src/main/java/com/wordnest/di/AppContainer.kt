@@ -4,7 +4,9 @@ import android.app.Application
 import android.content.Context
 import com.wordnest.WordNestApplication
 import com.wordnest.data.StudyHistoryRepository
+import com.wordnest.data.SettingsRepository
 import com.wordnest.data.auth.AuthRepository
+import com.wordnest.data.sync.FirestoreSyncManager
 import com.wordnest.data.dictionary.DictionaryRepository
 import com.wordnest.data.dictionary.OnlineDictionaryRepository
 import com.wordnest.data.local.AppDatabase
@@ -35,6 +37,22 @@ class AppContainer(context: Context) {
     /** Phiên đăng nhập dùng chung; `currentUserId` đổi theo đăng nhập/đăng xuất. */
     val authRepository: AuthRepository by lazy { AuthRepository(appContext) }
 
+    val syncManager: FirestoreSyncManager by lazy {
+        FirestoreSyncManager(
+            appContext,
+            database.userDao(),
+            database.deckDao(),
+            database.wordDao(),
+            database.studyHistoryDao(),
+            database.settingDao(),
+        )
+    }
+
+    /** Cài đặt theo tài khoản đang đăng nhập (đồng bộ với Cloud). */
+    val settingsRepository: SettingsRepository by lazy {
+        SettingsRepository(database.settingDao(), authRepository.currentUserId)
+    }
+
     val deckRepository: DeckRepository by lazy {
         DeckRepository(database.deckDao())
     }
@@ -53,7 +71,7 @@ class AppContainer(context: Context) {
     }
 
     val roomStudyWordSource: StudyWordSource by lazy {
-        RoomStudyWordSource(database.wordDao())
+        RoomStudyWordSource(database.wordDao(), authRepository.currentUserId)
     }
 
     val seeder: SampleDataSeeder by lazy {

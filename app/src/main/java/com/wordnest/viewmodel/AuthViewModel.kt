@@ -6,13 +6,19 @@ import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseUser
 import com.wordnest.data.auth.AuthRepository
 import com.wordnest.data.sync.FirestoreSyncManager
+import com.wordnest.di.appContainer
 import android.util.Log
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.wordnest.util.Constants
+import java.time.Instant
 
 /** Trạng thái màn Đăng nhập: idle / đang xử lý / lỗi. */
 sealed interface LoginUiState {
@@ -20,6 +26,13 @@ sealed interface LoginUiState {
     data object Loading : LoginUiState
     data class Error(val message: String) : LoginUiState
 }
+
+/** Trạng thái đồng bộ hiển thị trong Cài đặt. */
+data class SyncUiState(
+    val isSyncing: Boolean = false,
+    val hasError: Boolean = false,
+    val lastSyncedAt: Instant? = null,
+)
 
 /**
  * FB2 — logic đăng nhập: gọi Credential Manager qua LoginScreen (cần Context giao diện),
@@ -35,16 +48,21 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     /** userId hiện tại dùng trong app (hỗ trợ phân tách dữ liệu Room theo tài khoản). */
     val currentUserId: StateFlow<String> = repository.currentUserId
 
-    /** Khởi tạo Sync Manager với DeckDao & WordDao lấy từ Room Database. */
     private val db = com.wordnest.data.local.AppDatabase.getInstance(application)
-    private val syncManager = FirestoreSyncManager(
-        userDao = db.userDao(),
-        deckDao = db.deckDao(),
-        wordDao = db.wordDao()
-    )
+    private val syncManager: FirestoreSyncManager = application.appContainer().syncManager
 
     /** Trạng thái đồng bộ với Cloud. */
-    val isSyncing: StateFlow<Boolean> = syncManager.isSyncing
+    val syncState: StateFlow<SyncUiState> = combine(
+        syncManager.isSyncing,
+        syncManager.syncError,
+        syncManager.lastSyncedAt,
+    ) { isSyncing, hasError, lastSyncedAt ->
+        SyncUiState(isSyncing = isSyncing, hasError = hasError, lastSyncedAt = lastSyncedAt)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        SyncUiState(),
+    )
 
     private val _loginState = MutableStateFlow<LoginUiState>(LoginUiState.Idle)
     val loginState: StateFlow<LoginUiState> = _loginState
@@ -69,10 +87,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 if (guestDeckCount > 0) {
                     _showMigrationPrompt.value = true
                 } else {
-                    // Không có dữ liệu khách -> Đồng bộ Cloud cho tài khoản này ngay
+                    // Không có dữ liệu khách -> Đồng bộ Cloud cho tài khoản này ngay.
+                    // Kéo trước rồi đẩy sau để giữ đúng Last-Write-Wins.
                     syncManager.runInBackground {
-                        syncManager.pushChangesToCloud(firebaseUser.uid)
-                        syncManager.pullChangesFromCloud(firebaseUser.uid)
+                        syncManager.syncWithCloud(firebaseUser.uid)
                     }
                 }
                 _loginState.value = LoginUiState.Idle
@@ -94,8 +112,8 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 oldUserId = "user_default",
                 newUserId = user.uid
             )
-            syncManager.pushChangesToCloud(user.uid)
-            syncManager.pullChangesFromCloud(user.uid)
+            // Kéo trước để nhận bản Cloud mới hơn, rồi đẩy dữ liệu vừa gộp.
+            syncManager.syncWithCloud(user.uid)
         }
     }
 
@@ -104,12 +122,19 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         val user = pendingFirebaseUser ?: return
         _showMigrationPrompt.value = false
         syncManager.runInBackground {
-            syncManager.pullChangesFromCloud(user.uid)
+            syncManager.syncWithCloud(user.uid)
         }
     }
 
     /** Đăng xuất (dùng trong Cài đặt). */
     fun signOut() = repository.signOut()
+
+    /** Đồng bộ ngay khi người dùng bấm trong Cài đặt. */
+    fun syncNow() {
+        val uid = currentUserId.value
+        if (uid == Constants.DEFAULT_USER_ID) return
+        syncManager.runInBackground { syncManager.syncWithCloud(uid) }
+    }
 
     /** Cờ báo UI mở hộp thoại hướng dẫn thêm tài khoản Google (giống Duolingo). */
     private val _needGoogleAccount = MutableStateFlow(false)

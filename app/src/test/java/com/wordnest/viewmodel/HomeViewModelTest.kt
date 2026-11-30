@@ -48,7 +48,7 @@ class HomeViewModelTest : BaseDbTest() {
             nowProvider = { "2026-04-20T10:00:00Z" },
             todayProvider = { "2026-04-20" }
         )
-        wordSource = RoomStudyWordSource(db.wordDao(), userId = testUserId)
+        wordSource = RoomStudyWordSource(db.wordDao(), currentUserId = MutableStateFlow(testUserId))
     }
 
     @After

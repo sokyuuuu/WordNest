@@ -1,6 +1,7 @@
 package com.wordnest
 
 import android.app.Application
+import android.util.Log
 import com.wordnest.di.AppContainer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,5 +26,10 @@ class WordNestApplication : Application() {
         // applicationScope.launch {
         //     container.seeder.seedIfEmpty()
         // }
+        applicationScope.launch {
+            runCatching {
+                container.syncManager.runAutoSync(container.authRepository.currentUserId)
+            }.onFailure { Log.e("WordNestApplication", "Không khởi động được đồng bộ tự động", it) }
+        }
     }
 }

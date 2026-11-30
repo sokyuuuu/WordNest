@@ -5,6 +5,7 @@ import com.wordnest.BaseDbTest
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.Word
 import com.wordnest.util.WordStatus
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -28,7 +29,7 @@ class RoomStudyWordSourceTest : BaseDbTest() {
         fakeNow = "2026-04-20T12:00:00Z"
         source = RoomStudyWordSource(
             wordDao = db.wordDao(),
-            userId = testUserId,
+            currentUserId = MutableStateFlow(testUserId),
             nowProvider = { fakeNow },
             zoneId = ZoneOffset.UTC
         )
