@@ -454,6 +454,52 @@ class FirestoreSyncManagerTest : BaseDbTest() {
 
     // endregion
 
+    // region Đồng bộ lại sau khi offline
+
+    @Test
+    fun reconnect_pushesLocalChangesThatFailedWhileOffline() = runBlocking {
+        db.deckDao().insert(deck("d-offline", updatedAt = "2026-09-01T00:00:00Z"))
+        remote.failUpload = true
+
+        manager.pushChangesToCloud(testUserId)
+
+        assertTrue("Đẩy khi offline phải thất bại", remote.decks.isEmpty())
+
+        // Có mạng trở lại: kéo rồi đẩy lại các thay đổi còn tồn đọng.
+        remote.failUpload = false
+        manager.syncWithCloud(testUserId)
+
+        assertEquals(setOf("d-offline"), remote.decks.keys)
+    }
+
+    @Test
+    fun reconnect_keepsOfflineEditWhenCloudCopyIsOlder() = runBlocking {
+        db.deckDao().insert(
+            deck("d1", name = "Bản sửa offline", updatedAt = "2026-09-01T00:00:00Z")
+        )
+        remote.decks["d1"] = deck("d1", name = "Bản Cloud cũ", updatedAt = "2026-08-01T00:00:00Z")
+
+        manager.syncWithCloud(testUserId)
+
+        assertEquals("Bản sửa offline", remote.decks.getValue("d1").nameDeck)
+        assertEquals("Bản sửa offline", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
+    }
+
+    @Test
+    fun reconnect_appliesNewerCloudCopyInsteadOfOfflineEdit() = runBlocking {
+        db.deckDao().insert(
+            deck("d1", name = "Bản sửa offline", updatedAt = "2026-08-01T00:00:00Z")
+        )
+        remote.decks["d1"] = deck("d1", name = "Bản Cloud mới", updatedAt = "2026-09-01T00:00:00Z")
+
+        manager.syncWithCloud(testUserId)
+
+        assertEquals("Bản Cloud mới", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
+        assertEquals("Bản Cloud mới", remote.decks.getValue("d1").nameDeck)
+    }
+
+    // endregion
+
     private fun realtimeManager() = FirestoreSyncManager(
         appContext = ApplicationProvider.getApplicationContext<Context>(),
         userDao = db.userDao(),
@@ -560,6 +606,7 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
     val uploadedWordBatches = mutableListOf<List<Word>>()
     val uploadedSettingBatches = mutableListOf<List<Setting>>()
     var failFetch = false
+    var failUpload = false
 
     /** Giả lập listener Firestore: phát một tín hiệu ngay khi đăng ký (snapshot ban đầu). */
     private val changes = MutableSharedFlow<Unit>(replay = 1, extraBufferCapacity = 16)
@@ -595,21 +642,25 @@ private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
     }
 
     override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
+        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
         uploadedDeckBatches += decks.toList()
         for (deck in decks) this.decks[deck.deckId] = deck
     }
 
     override suspend fun uploadWords(userId: String, words: List<Word>) {
+        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
         uploadedWordBatches += words.toList()
         for (word in words) this.words[word.wordId] = word
     }
 
     override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
+        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
         uploadedHistoryBatches += entries.toList()
         for (entry in entries) this.history[entry.entryId] = entry
     }
 
     override suspend fun uploadSetting(userId: String, setting: Setting) {
+        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
         uploadedSettingBatches += listOf(setting.copy(userId = userId))
         settings[userId] = setting.copy(userId = userId)
     }
