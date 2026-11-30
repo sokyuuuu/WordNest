@@ -15,12 +15,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,6 +69,11 @@ import com.wordnest.ui.components.WnTextLink
 import com.google.firebase.auth.FirebaseUser
 import com.wordnest.viewmodel.AuthViewModel
 import com.wordnest.viewmodel.SettingsViewModel
+import com.wordnest.viewmodel.SyncUiState
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.time.LocalTime
 
 /**
@@ -138,9 +141,10 @@ fun SettingsScreen(
 
         AccountSection(
             user = authViewModel.user.collectAsStateWithLifecycle().value,
-            isSyncing = authViewModel.isSyncing.collectAsStateWithLifecycle().value,
+            syncState = authViewModel.syncState.collectAsStateWithLifecycle().value,
             onLoginClick = onLoginClick,
             onSignOut = authViewModel::signOut,
+            onSyncNow = authViewModel::syncNow,
         )
 
         WnSectionLabel("Nhắc học")
@@ -302,9 +306,10 @@ fun SettingsScreen(
 @Composable
 private fun AccountSection(
     user: FirebaseUser?,
-    isSyncing: Boolean,
+    syncState: SyncUiState,
     onLoginClick: () -> Unit,
     onSignOut: () -> Unit,
+    onSyncNow: () -> Unit,
 ) {
     WnSectionLabel("Tài khoản")
     WnCard(modifier = Modifier.fillMaxWidth()) {
@@ -366,29 +371,69 @@ private fun AccountSection(
                 }
             }
 
-            AnimatedVisibility(visible = isSyncing) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Đang đồng bộ dữ liệu...",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+            if (user != null) {
+                SyncStatusRow(syncState = syncState, onSyncNow = onSyncNow)
             }
         }
     }
+}
+
+/** Trạng thái đồng bộ + nút "Đồng bộ ngay" dưới thông tin tài khoản. */
+@Composable
+private fun SyncStatusRow(
+    syncState: SyncUiState,
+    onSyncNow: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when {
+            syncState.isSyncing -> {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Đang đồng bộ dữ liệu...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            syncState.hasError -> {
+                Text(
+                    text = "Đồng bộ thất bại. Kiểm tra kết nối mạng.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                WnTextLink(text = "Thử lại", onClick = onSyncNow)
+            }
+
+            else -> {
+                Text(
+                    text = syncTimeLabel(syncState.lastSyncedAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                WnTextLink(text = "Đồng bộ ngay", onClick = onSyncNow)
+            }
+        }
+    }
+}
+
+/** "Đã đồng bộ lúc 15:03" (hoặc kèm ngày nếu lần đồng bộ không phải hôm nay). */
+private fun syncTimeLabel(lastSyncedAt: Instant?): String {
+    if (lastSyncedAt == null) return "Chưa đồng bộ"
+    val zoned = lastSyncedAt.atZone(ZoneId.systemDefault())
+    val pattern = if (zoned.toLocalDate() == LocalDate.now(zoned.zone)) "HH:mm" else "dd/MM HH:mm"
+    return "Đã đồng bộ lúc " + DateTimeFormatter.ofPattern(pattern).format(zoned)
 }
 
 /** Ô icon nền màu bo 12dp trước nhãn trong thẻ Cài đặt. */

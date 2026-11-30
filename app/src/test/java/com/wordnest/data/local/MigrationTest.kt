@@ -174,4 +174,61 @@ class MigrationTest {
             roomDb.close()
         }
     }
+
+    @Test
+    fun migrate3To4_addsSettingUpdatedAtWithDefaultAndKeepsValues() = runTest {
+        // 1. Tạo DB v3 với một người dùng và cài đặt sẵn có (chưa có cột updated_at)
+        helper.createDatabase(TEST_DB, 3).apply {
+            execSQL(
+                """
+                INSERT INTO `User` (`user_id`, `email`, `password_hash`, `display_name`, `is_active`, `create_at`, `last_login_at`)
+                VALUES ('u1', 'khang@wordnest.app', 'hash', 'Khang', 1, '2026-04-20T08:00:00Z', '2026-04-20T08:00:00Z')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `setting` (`setting_id`, `user_id`, `reminder_enable`, `reminder_time`, `dark_mode`, `tts_enable`, `auto_suggest_enabled`)
+                VALUES ('s1', 'u1', 1, '07:30', 1, 0, 0)
+                """.trimIndent()
+            )
+            close()
+        }
+
+        // 2. Chạy MIGRATION_3_4 và xác thực schema v4 khớp 100% với app/schemas/.../4.json
+        helper.runMigrationsAndValidate(
+            TEST_DB,
+            4,
+            true,
+            DbMigrations.MIGRATION_3_4
+        ).close()
+
+        // 3. Mở lại DB bằng Room v4 và kiểm chứng dữ liệu cài đặt còn nguyên
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
+            .addMigrations(*DbMigrations.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val setting = roomDb.settingDao().getByUserId("u1")
+            assertNotNull(setting)
+            assertEquals("s1", setting!!.settingId)
+            assertTrue(setting.reminderEnable)
+            assertEquals("07:30", setting.reminderTime)
+            assertTrue(setting.darkMode)
+            assertFalse(setting.ttsEnable)
+            assertFalse(setting.autoSuggestEnabled)
+            // Cột mới nhận giá trị mặc định và parse được theo hợp đồng Firestore
+            assertEquals(DbMigrations.DEFAULT_MIGRATED_UPDATED_AT, setting.updatedAt)
+            Instant.parse(setting.updatedAt)
+
+            // Ghi cài đặt sau migration cập nhật được updated_at
+            roomDb.settingDao().setDarkMode("u1", false, "2026-05-01T00:00:00Z")
+            val updated = roomDb.settingDao().getByUserId("u1")!!
+            assertFalse(updated.darkMode)
+            assertEquals("2026-05-01T00:00:00Z", updated.updatedAt)
+        } finally {
+            roomDb.close()
+        }
+    }
 }

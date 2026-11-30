@@ -83,6 +83,27 @@ interface StudyHistoryDao {
     @Query("SELECT * FROM study_history WHERE word_id = :wordId ORDER BY created_at DESC")
     suspend fun getByWordId(wordId: String): List<StudyHistory>
 
+    /**
+     * Toàn bộ lịch sử học thuộc các Tổ của người dùng, gồm cả Tổ/từ đã xoá mềm
+     * (phục vụ đẩy lên Cloud).
+     */
+    @Query("""
+        SELECT sh.* FROM study_history sh
+        INNER JOIN Word w ON w.word_id = sh.word_id
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE d.user_id = :userId
+    """)
+    suspend fun getAllHistoryByUser(userId: String): List<StudyHistory>
+
+    /** Bản Flow của [getAllHistoryByUser] để tự đẩy khi có lịch sử mới. */
+    @Query("""
+        SELECT sh.* FROM study_history sh
+        INNER JOIN Word w ON w.word_id = sh.word_id
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE d.user_id = :userId
+    """)
+    fun observeAllHistoryByUser(userId: String): Flow<List<StudyHistory>>
+
     @Query("SELECT COUNT(*) FROM study_history")
     suspend fun countAll(): Int
 }

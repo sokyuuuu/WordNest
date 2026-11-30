@@ -67,6 +67,13 @@ interface DeckDao {
     @Query("SELECT * FROM Deck WHERE user_id = :userId AND deleted = 0 ORDER BY create_at DESC")
     suspend fun getDecksByUser(userId: String): List<Deck>
 
+    /** Gồm cả Tổ đã xoá mềm để đẩy trạng thái xoá lên Cloud (đồng bộ). */
+    @Query("SELECT * FROM Deck WHERE user_id = :userId")
+    suspend fun getAllDecksByUser(userId: String): List<Deck>
+
+    @Query("SELECT * FROM Deck WHERE user_id = :userId")
+    fun observeAllDecksByUser(userId: String): Flow<List<Deck>>
+
     @Query("""
         SELECT d.*,
                COUNT(w.word_id) AS word_count,

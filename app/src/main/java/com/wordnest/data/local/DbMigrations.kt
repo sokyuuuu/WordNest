@@ -101,5 +101,17 @@ object DbMigrations {
         }
     }
 
-    val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3)
+    /**
+     * v3 -> v4:
+     * - Setting: thêm cột updated_at (ISO-8601 UTC) để đồng bộ Last-Write-Wins với Firestore.
+     */
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE `setting` ADD COLUMN `updated_at` TEXT NOT NULL DEFAULT '$DEFAULT_MIGRATED_UPDATED_AT'"
+            )
+        }
+    }
+
+    val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
 }

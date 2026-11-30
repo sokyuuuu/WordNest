@@ -10,6 +10,7 @@ import com.wordnest.data.study.RoomStudyWordSource
 import com.wordnest.util.WordStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -183,7 +184,7 @@ class WordFormViewModelTest : BaseDbTest() {
     @Test
     fun deleteWord_softDeletesWordRemovesFromSearchAndStudySource() = runTest {
         val word = wordRepo.addWord(deckId, "beak", "Mỏ chim").getOrThrow()
-        val studySource = RoomStudyWordSource(db.wordDao(), userId = testUserId)
+        val studySource = RoomStudyWordSource(db.wordDao(), currentUserId = MutableStateFlow(testUserId))
         assertEquals(1, awaitReal { wordRepo.observeSearchAllWordsWithDeck(testUserId, "beak").first() }.size)
         assertEquals(1, awaitReal { studySource.words().first() }.size)
 
