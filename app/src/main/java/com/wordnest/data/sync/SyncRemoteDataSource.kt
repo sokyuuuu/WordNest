@@ -4,6 +4,7 @@ import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.Word
+import kotlinx.coroutines.flow.Flow
 
 /**
  * Nguồn dữ liệu Cloud dùng cho đồng bộ.
@@ -24,6 +25,12 @@ interface SyncRemoteDataSource {
 
     /** Cài đặt của người dùng trên Cloud; `null` nếu chưa từng đồng bộ. */
     suspend fun fetchSetting(userId: String): Setting?
+
+    /**
+     * Phát tín hiệu mỗi khi Tổ/từ/lịch sử/cài đặt của người dùng thay đổi trên Cloud
+     * (gồm cả lần đọc đầu tiên sau khi đăng ký listener).
+     */
+    fun observeRemoteChanges(userId: String): Flow<Unit>
 
     /** Ghi đè danh sách Tổ lên Cloud theo khoá `deckId`. */
     suspend fun uploadDecks(userId: String, decks: List<Deck>)

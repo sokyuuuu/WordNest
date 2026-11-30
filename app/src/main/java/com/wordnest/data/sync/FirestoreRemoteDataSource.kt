@@ -4,11 +4,17 @@ import android.util.Log
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.QuerySnapshot
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.DeckStyle
 import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.Word
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.tasks.await
 import java.time.Instant
 
@@ -48,6 +54,41 @@ class FirestoreRemoteDataSource : SyncRemoteDataSource {
             .getOrNull()
             ?.copy(userId = userId)
     }
+
+    /**
+     * Lắng nghe mọi thay đổi của `decks`, `words`, `history` và `settings/current`.
+     * Mỗi sự kiện chỉ phát tín hiệu; [FirestoreSyncManager] sẽ tự kéo dữ liệu mới nhất về.
+     */
+    override fun observeRemoteChanges(userId: String): Flow<Unit> = callbackFlow {
+        val userDoc = userDocument(userId)
+        val onCollectionEvent: (QuerySnapshot?, FirebaseFirestoreException?) -> Unit =
+            { _: QuerySnapshot?, error: FirebaseFirestoreException? ->
+                if (error != null) {
+                    Log.w(TAG, "Listener dữ liệu lỗi, Firestore sẽ tự thử lại", error)
+                } else {
+                    Log.d(TAG, "Listener: dữ liệu trên Cloud thay đổi")
+                    trySend(Unit)
+                }
+            }
+        val onSettingEvent: (DocumentSnapshot?, FirebaseFirestoreException?) -> Unit =
+            { _: DocumentSnapshot?, error: FirebaseFirestoreException? ->
+                if (error != null) {
+                    Log.w(TAG, "Listener cài đặt lỗi, Firestore sẽ tự thử lại", error)
+                } else {
+                    Log.d(TAG, "Listener: cài đặt trên Cloud thay đổi")
+                    trySend(Unit)
+                }
+            }
+
+        val registrations = listOf(
+            userDoc.collection("decks").addSnapshotListener(onCollectionEvent),
+            userDoc.collection("words").addSnapshotListener(onCollectionEvent),
+            userDoc.collection("history").addSnapshotListener(onCollectionEvent),
+            userDoc.collection("settings").document(SETTING_DOCUMENT).addSnapshotListener(onSettingEvent),
+        )
+
+        awaitClose { registrations.forEach { it.remove() } }
+    }.conflate()
 
     override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
         val collection = userDocument(userId).collection("decks")
