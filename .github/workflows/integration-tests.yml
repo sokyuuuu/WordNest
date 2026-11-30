@@ -1,0 +1,84 @@
+name: Integration Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  integration-tests:
+    name: Firestore Sync Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'gradle'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          api-level: 34
+          emulator: true
+          ndk-version: r27c
+          build-tools-version: '34.0.0'
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Setup Firebase CLI
+        uses: firebase-actions/setup-firebase@v1
+        with:
+          version: latest
+
+      - name: Start Firestore Emulator
+        run: |
+          firebase emulators:start --only firestore --project demo-test &
+          sleep 15
+          curl -s http://localhost:8080 > /dev/null && echo "Firestore emulator ready"
+
+      - name: Start Android Emulator
+        uses: android-actions/start-emulator@v3
+        with:
+          avd-name: test
+          api-level: 34
+          force-avd-creation: true
+          emulator-options: -no-snapshot-load -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim
+
+      - name: Wait for emulator
+        run: |
+          adb wait-for-device
+          adb shell 'while [[ -z $(getprop sys.boot_completed) ]]; do sleep 1; done'
+          adb shell input keyevent 82
+
+      - name: Run Integration Tests
+        run: ./gradlew connectedAndroidTest --console=plain
+        env:
+          FIRESTORE_EMULATOR_HOST: localhost:8080
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            app/build/reports/androidTests/connected/
+            app/build/outputs/androidTest-results/connected/

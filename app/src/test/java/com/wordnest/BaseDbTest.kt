@@ -22,8 +22,17 @@ abstract class BaseDbTest {
     protected lateinit var db: AppDatabase
     protected val testUserId = "test-user-1"
 
-    @Before
-    fun createDb() {
+    // @Before removed - subclasses override createDb() and call setupDatabase() themselves
+    // to avoid double execution when both parent and child have @Before
+    open fun createDb() {
+        setupDatabase()
+    }
+
+    /**
+     * Set up the database. Can be overridden by subclasses that need to call super.setupDatabase()
+     * and then add their own setup. Not annotated with @Before to avoid double execution when overridden.
+     */
+    protected open fun setupDatabase() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
