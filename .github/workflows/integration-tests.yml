@@ -23,14 +23,6 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Install Firebase CLI
-        run: npm install -g firebase-tools@latest
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -50,11 +42,17 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Install system image and create AVD
+      - name: Set up Android SDK command-line tools
         run: |
-          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-34" > /dev/null 2>&1 || true
-          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "system-images;android-34;google_apis_playstore;x86_64" > /dev/null 2>&1 || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n test -k "system-images;android-34;google_apis_playstore;x86_64" -d "pixel_6" > /dev/null 2>&1 || true
+          mkdir -p $ANDROID_HOME/cmdline-tools
+          wget -q https://dl.google.com/android/repository/commandlinetools-linux-34_latest.zip -O cmdline-tools.zip
+          unzip -q cmdline-tools.zip -d $ANDROID_HOME/cmdline-tools
+          mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
+          rm cmdline-tools.zip
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Install Firebase CLI
+        run: npm install -g firebase-tools@latest
 
       - name: Start Firestore Emulator
         run: |
@@ -72,7 +70,6 @@ jobs:
           adb wait-for-device
           adb shell 'while [[ -z $(getprop sys.boot_completed) ]]; do sleep 2; done'
           adb shell input keyevent 82
-          adb devices
 
       - name: Run Integration Tests
         run: |
