@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImage
+import com.wordnest.BuildConfig
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnSectionLabel
 import com.wordnest.ui.components.WnTextLink
@@ -93,6 +96,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var showTimePicker by remember { mutableStateOf(false) }
+    var showCrashConfirmation by remember { mutableStateOf(false) }
 
     fun isNotificationGranted(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -285,6 +289,25 @@ fun SettingsScreen(
                 }
             }
         }
+        if (BuildConfig.DEBUG) {
+            WnTextLink(text = "Thử Crashlytics", onClick = { showCrashConfirmation = true })
+        }
+    }
+
+    if (BuildConfig.DEBUG && showCrashConfirmation) {
+        AlertDialog(
+            onDismissRequest = { showCrashConfirmation = false },
+            title = { Text("Thử Crashlytics") },
+            text = { Text("WordNest sẽ đóng để tạo báo cáo lỗi thử. Mở lại app để gửi báo cáo.") },
+            confirmButton = {
+                TextButton(onClick = { error("WordNest Crashlytics test (debug)") }) {
+                    Text("Tạo lỗi thử")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCrashConfirmation = false }) { Text("Hủy") }
+            },
+        )
     }
 
     if (showTimePicker) {
@@ -354,6 +377,14 @@ private fun AccountSection(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
+                        user.photoUrl?.let { photoUrl ->
+                            AsyncImage(
+                                model = photoUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.matchParentSize(),
+                            )
+                        }
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -392,6 +423,23 @@ private fun SyncStatusRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when {
+            syncState.isOffline -> {
+                Column {
+                    Text(
+                        text = "Đang ngoại tuyến. Dữ liệu được lưu trên máy.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (syncState.lastSyncedAt != null) {
+                        Text(
+                            text = syncTimeLabel(syncState.lastSyncedAt),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             syncState.isSyncing -> {
                 CircularProgressIndicator(
                     modifier = Modifier.size(16.dp),

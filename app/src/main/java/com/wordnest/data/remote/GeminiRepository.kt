@@ -2,6 +2,7 @@
 package com.wordnest.data.remote
 
 import com.wordnest.BuildConfig
+import com.wordnest.data.analytics.AnalyticsLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -14,7 +15,9 @@ class GeminiRepository {
     private val apiKey = BuildConfig.GEMINI_API_KEY
 
     private val model = "gemini-3.5-flash"
-    suspend fun sendMessage(message: String): String =
+    suspend fun sendMessage(message: String): String = requestMessage(message)
+
+    private suspend fun requestMessage(message: String, isExampleRequest: Boolean = false): String =
         withContext(Dispatchers.IO) {
 
             if (apiKey.isBlank()) {
@@ -141,6 +144,7 @@ class GeminiRepository {
                         }
                     }
 
+                    if (isExampleRequest && answer.isNotBlank()) AnalyticsLogger.aiExampleGenerated()
                     answer.ifBlank {
                         "AI chưa tạo được câu trả lời. Bạn thử lại nhé!"
                     }
@@ -167,16 +171,18 @@ class GeminiRepository {
         }
 
     suspend fun generateExample(word: String): String {
-        return sendMessage(
+        return requestMessage(
             "Hãy tạo 3 câu ví dụ tiếng Anh với từ '$word', " +
-                    "kèm bản dịch tiếng Việt."
+                    "kèm bản dịch tiếng Việt.",
+            isExampleRequest = true,
         )
     }
 
     suspend fun generateCloze(word: String): String {
-        return sendMessage(
+        return requestMessage(
             "Hãy tạo 3 bài tập điền từ với từ '$word'. " +
-                    "Thay từ cần điền bằng ___ và đặt đáp án ở cuối."
+                    "Thay từ cần điền bằng ___ và đặt đáp án ở cuối.",
+            isExampleRequest = true,
         )
     }
 
@@ -228,6 +234,7 @@ class GeminiRepository {
             )
 
             if (result != null) {
+                AnalyticsLogger.aiExampleGenerated()
                 return result
             }
 

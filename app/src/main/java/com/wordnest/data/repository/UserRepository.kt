@@ -48,7 +48,7 @@ class DefaultUserRepository(
             createAt = nowProvider(),
             lastLoginAt = nowProvider()
         )
-        userDao.insert(defaultUser)
+        userDao.insertIfAbsent(defaultUser)
 
         val defaultSetting = Setting(
             userId = Constants.DEFAULT_USER_ID,

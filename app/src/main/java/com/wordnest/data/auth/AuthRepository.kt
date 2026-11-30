@@ -5,6 +5,7 @@ import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.wordnest.data.analytics.AnalyticsLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -28,7 +29,7 @@ class AuthRepository(context: Context) {
     val user: StateFlow<FirebaseUser?> = _user
 
     /** userId hiện tại: FirebaseUser.uid khi đăng nhập, hoặc DEFAULT_USER_ID khi khách. */
-    private val _currentUserId = MutableStateFlow(DEFAULT_USER_ID)
+    private val _currentUserId = MutableStateFlow(auth.currentUser?.uid ?: DEFAULT_USER_ID)
     val currentUserId: StateFlow<String> = _currentUserId
 
     init {
@@ -47,7 +48,10 @@ class AuthRepository(context: Context) {
     suspend fun signInWithGoogleIdToken(idToken: String): FirebaseUser {
         val credential = GoogleAuthProvider.getCredential(idToken, null)
         val result = auth.signInWithCredential(credential).await()
-        return result.user ?: throw IllegalStateException("Đăng nhập thất bại: không nhận được tài khoản.")
+        val user = result.user
+            ?: throw IllegalStateException("Đăng nhập thất bại: không nhận được tài khoản.")
+        AnalyticsLogger.signIn()
+        return user
     }
 
     /** Đăng xuất khỏi thiết bị (chế độ khách không cần thao tác gì thêm). */

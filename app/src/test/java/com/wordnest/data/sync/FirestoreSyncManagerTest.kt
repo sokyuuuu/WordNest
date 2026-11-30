@@ -42,12 +42,9 @@ class FirestoreSyncManagerTest : BaseDbTest() {
     private lateinit var mockRemote: SyncRemoteDataSource
 
     @Before
-    override fun createDb() {
+    fun setUpSyncManager() {
         // Create mock manually to avoid Robolectric + Mockito annotation issues
         mockRemote = Mockito.mock(SyncRemoteDataSource::class.java)
-
-        // Call parent setupDatabase to initialize database FIRST
-        super.setupDatabase()
 
         // Generate unique test user ID per test
         uniqueTestUserId = "test-user-${System.currentTimeMillis()}"
@@ -66,11 +63,7 @@ class FirestoreSyncManagerTest : BaseDbTest() {
 
         syncManager = FirestoreSyncManager(
             appContext = appContext,
-            userDao = db.userDao(),
-            deckDao = db.deckDao(),
-            wordDao = db.wordDao(),
-            studyHistoryDao = db.studyHistoryDao(),
-            settingDao = db.settingDao(),
+            database = db,
             remote = mockRemote,
         )
     }
@@ -260,6 +253,41 @@ class FirestoreSyncManagerTest : BaseDbTest() {
             ArgumentMatchers.anyString(),
             ArgumentMatchers.anyList()
         )
+    }
+
+    @Test
+    fun `remote edits preserve unsynced words and study history`() = runTest {
+        val userId = uniqueTestUserId
+        val oldVersion = "2026-01-01T00:00:00Z"
+        val newVersion = "2026-01-02T00:00:00Z"
+        insertDeck(userId, "deck", "Original", oldVersion)
+        insertWord(userId, "word", "deck", "nest", oldVersion)
+        insertWord(userId, "local-word", "deck", "bird", oldVersion)
+        insertHistory(userId, "local-history", "word")
+        val deck = requireNotNull(db.deckDao().getById("deck"))
+        val word = requireNotNull(db.wordDao().getById("word"))
+
+        mockRemoteDefaults(userId)
+        Mockito.doReturn(listOf(deck.copy(nameDeck = "Renamed", updatedAt = newVersion)))
+            .`when`(mockRemote).fetchDecks(userId)
+        Mockito.doReturn(listOf(word.copy(meaning = "Edited", updatedAt = newVersion)))
+            .`when`(mockRemote).fetchWords(userId)
+
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+        assertEquals("Renamed", db.deckDao().getById("deck")?.nameDeck)
+        assertEquals("Edited", db.wordDao().getById("word")?.meaning)
+        assertNotNull(db.wordDao().getById("local-word"))
+        assertEquals(listOf("local-history"), db.studyHistoryDao().getAllHistoryByUser(userId).map { it.entryId })
+    }
+
+    @Test
+    fun `sync does not push stale local data when remote pull fails`() = runTest {
+        val userId = uniqueTestUserId
+        insertDeck(userId, "deck-offline", "Local edit")
+        `when`(mockRemote.fetchDecks(userId)).thenThrow(IllegalStateException("Offline"))
+
+        assertFalse(syncManager.syncWithCloud(userId))
+        Mockito.verify(mockRemote, Mockito.never()).uploadDecks(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
     }
 
     @Test

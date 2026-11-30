@@ -1,350 +1,198 @@
 package com.wordnest.data.sync
 
 import android.content.Context
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import com.wordnest.data.local.AppDatabase
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.User
 import com.wordnest.data.local.entity.Word
-import kotlinx.coroutines.Dispatchers
+import com.wordnest.util.WordStatus
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
+import java.util.UUID
 
-/**
- * Test tích hợp đồng bộ Room ↔ Firestore emulator.
- * Yêu cầu: emulator đang chạy (firebase emulators:start --only firestore,auth)
- * và biến môi trường FIRESTORE_EMULATOR_HOST=localhost:8080 đã được thiết lập.
- */
+/** Run against the Firestore emulator on the host, with two independent Room databases. */
 @RunWith(AndroidJUnit4::class)
 class FirestoreSyncIntegrationTest {
-
-    private lateinit var db: AppDatabase
-    private lateinit var syncManager: FirestoreSyncManager
-    private val testUserId = "integration-test-${System.currentTimeMillis()}"
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val uid = UUID.randomUUID().toString()
+    private lateinit var firebaseApp: FirebaseApp
+    private lateinit var firestore: FirebaseFirestore
+    private lateinit var firstDb: AppDatabase
+    private lateinit var secondDb: AppDatabase
+    private lateinit var first: FirestoreSyncManager
+    private lateinit var second: FirestoreSyncManager
 
     @Before
     fun setup() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        db = AppDatabase.getInstance(context)
-
-        // Xóa dữ liệu cũ nếu có
-        runBlocking {
-            db.deckDao().deleteById("deck-1") // không quan trọng nếu không tồn tại
-            db.wordDao().deleteById("word-1")
-            db.studyHistoryDao().insertAll(emptyList()) // không có xóa all
-            db.settingDao().deleteByUserId(testUserId)
-            db.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
+        val options = FirebaseOptions.Builder()
+            .setApplicationId("1:123456789:android:1234567890abcdef")
+            .setApiKey("A00000000000000000000000000000000000000")
+            .setProjectId("demo-wordnest")
+            .build()
+        firebaseApp = FirebaseApp.initializeApp(context, options, uid)
+        firestore = FirebaseFirestore.getInstance(firebaseApp).apply {
+            useEmulator("10.0.2.2", 8080)
         }
-
-        // Kết nối emulator: truyền host/port trực tiếp vì biến môi trường không truyền vào process Android
-        syncManager = FirestoreSyncManager(
-            appContext = context,
-            userDao = db.userDao(),
-            deckDao = db.deckDao(),
-            wordDao = db.wordDao(),
-            studyHistoryDao = db.studyHistoryDao(),
-            settingDao = db.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080), // 10.0.2.2 = host machine từ Android emulator
-        )
+        val remote = FirestoreRemoteDataSource(firestore = firestore)
+        firstDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        secondDb = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        first = FirestoreSyncManager(context, firstDb, remote)
+        second = FirestoreSyncManager(context, secondDb, remote)
+        runBlocking {
+            firstDb.userDao().insert(User(userId = uid, email = "test@wordnest.local", createAt = EARLY))
+        }
     }
 
     @After
-    fun teardown() {
-        db.close()
-    }
-
-    private suspend fun insertDeck(id: String, name: String, updatedAt: String = Instant.now().toString()) {
-        db.deckDao().insert(Deck(
-            deckId = id,
-            userId = testUserId,
-            nameDeck = name,
-            updatedAt = updatedAt,
-            createAt = updatedAt
-        ))
-    }
-
-    private suspend fun insertWord(id: String, deckId: String, term: String, updatedAt: String = Instant.now().toString()) {
-        db.wordDao().insert(Word(
-            wordId = id,
-            deckId = deckId,
-            term = term,
-            meaning = "meaning of $term",
-            updatedAt = updatedAt,
-            createAt = updatedAt
-        ))
+    fun teardown() = runBlocking<Unit> {
+        firstDb.close()
+        secondDb.close()
+        try {
+            firestore.terminate().await()
+        } finally {
+            firebaseApp.delete()
+        }
     }
 
     @Test
-    fun pushAndPull_deck() = runBlocking {
-        // 1. Push: thêm deck local và đẩy lên Cloud
-        insertDeck("deck-1", "Tổ test 1")
-        assertTrue("Đẩy lên Cloud", syncManager.pushChangesToCloud(testUserId))
+    fun restoresDeckWordProgressHistoryAndSettingsInCleanDatabase() = runBlocking {
+        seedFirstDevice()
+        firstDb.settingDao().upsert(Setting(userId = uid, darkMode = true, updatedAt = EARLY))
+        assertNull(secondDb.userDao().getById(uid))
+        assertTrue(first.syncWithCloud(uid))
+        assertTrue(second.syncWithCloud(uid))
 
-        // 2. Kéo về từ Cloud (tạo DB mới để mô phỏng thiết bị khác)
-        val context2 = ApplicationProvider.getApplicationContext<Context>()
-        val db2 = AppDatabase.getInstance(context2)
-        val sync2 = FirestoreSyncManager(
-            appContext = context2,
-            userDao = db2.userDao(),
-            deckDao = db2.deckDao(),
-            wordDao = db2.wordDao(),
-            studyHistoryDao = db2.studyHistoryDao(),
-            settingDao = db2.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080),
-        )
-        db2.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
-
-        assertTrue("Kéo từ Cloud", sync2.pullChangesFromCloud(testUserId))
-
-        val pulledDeck = db2.deckDao().getByIdIncludingDeleted("deck-1")
-        assertNotNull("Deck phải được kéo về", pulledDeck)
-        assertEquals("Tổ test 1", pulledDeck!!.nameDeck)
-
-        db2.close()
+        assertEquals(deck(), secondDb.deckDao().getById("deck"))
+        assertEquals(word(), secondDb.wordDao().getById("word"))
+        assertEquals(listOf(history()), secondDb.studyHistoryDao().getAllHistoryByUser(uid))
+        assertEquals(true, secondDb.settingDao().getByUserId(uid)?.darkMode)
     }
 
     @Test
-    fun pushAndPull_word() = runBlocking {
-        insertDeck("deck-w", "Tổ từ")
-        insertWord("word-1", "deck-w", "hello")
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
+    fun remoteEditsPreserveLocalWordsAndHistoryWaitingForSync() = runBlocking {
+        seedFirstDevice()
+        assertTrue(first.syncWithCloud(uid))
+        assertTrue(second.syncWithCloud(uid))
 
-        val context2 = ApplicationProvider.getApplicationContext<Context>()
-        val db2 = AppDatabase.getInstance(context2)
-        val sync2 = FirestoreSyncManager(
-            appContext = context2,
-            userDao = db2.userDao(),
-            deckDao = db2.deckDao(),
-            wordDao = db2.wordDao(),
-            studyHistoryDao = db2.studyHistoryDao(),
-            settingDao = db2.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080),
-        )
-        db2.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
+        secondDb.wordDao().insert(word().copy(wordId = "only-local", term = "local"))
+        secondDb.studyHistoryDao().insertAll(listOf(history().copy(entryId = "only-local-history")))
+        firstDb.deckDao().update(deck().copy(nameDeck = "Renamed", updatedAt = LATE))
+        firstDb.wordDao().update(word().copy(meaning = "Edited", updatedAt = LATE))
+        assertTrue(first.syncWithCloud(uid))
+        assertTrue(second.syncWithCloud(uid))
 
-        assertTrue(sync2.pullChangesFromCloud(testUserId))
-
-        val pulledWord = db2.wordDao().getByIdIncludingDeleted("word-1")
-        assertNotNull(pulledWord)
-        assertEquals("hello", pulledWord!!.term)
-        db2.close()
+        assertEquals("Renamed", secondDb.deckDao().getById("deck")?.nameDeck)
+        assertEquals("Edited", secondDb.wordDao().getById("word")?.meaning)
+        assertNotNull(secondDb.wordDao().getById("only-local"))
+        assertTrue(first.syncWithCloud(uid))
+        assertNotNull(firstDb.wordDao().getById("only-local"))
+        assertEquals(setOf("history", "only-local-history"), firstDb.studyHistoryDao()
+            .getAllHistoryByUser(uid).map { it.entryId }.toSet())
     }
 
     @Test
-    fun lastWriteWins_localNewer() = runBlocking {
-        // 1. Cloud có bản cũ
-        insertDeck("deck-lww", "Bản Cloud cũ", "2026-01-01T00:00:00Z")
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
+    fun uploadRejectsAnOlderEditEvenIfAnotherDeviceHasNotPulled() = runBlocking {
+        seedFirstDevice()
+        assertTrue(first.syncWithCloud(uid))
+        assertTrue(second.syncWithCloud(uid))
 
-        // 2. Local sửa mới hơn
-        delay(100) // đảm bảo timestamp khác
-        db.deckDao().insert(Deck(
-            deckId = "deck-lww",
-            userId = testUserId,
-            nameDeck = "Bản Local mới",
-            updatedAt = Instant.now().toString(),
-            createAt = "2026-01-01T00:00:00Z"
-        ))
-
-        // 3. Sync: kéo trước rồi đẩy
-        assertTrue(syncManager.syncWithCloud(testUserId))
-
-        // 4. Cloud phải có bản local mới hơn
-        val context2 = ApplicationProvider.getApplicationContext<Context>()
-        val db2 = AppDatabase.getInstance(context2)
-        val sync2 = FirestoreSyncManager(
-            appContext = context2,
-            userDao = db2.userDao(),
-            deckDao = db2.deckDao(),
-            wordDao = db2.wordDao(),
-            studyHistoryDao = db2.studyHistoryDao(),
-            settingDao = db2.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080),
-        )
-        db2.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
-        assertTrue(sync2.pullChangesFromCloud(testUserId))
-
-        val pulled = db2.deckDao().getByIdIncludingDeleted("deck-lww")
-        assertEquals("Bản Local mới", pulled!!.nameDeck)
-        db2.close()
+        firstDb.deckDao().update(deck().copy(nameDeck = "Newest", updatedAt = LATE))
+        assertTrue(first.syncWithCloud(uid))
+        secondDb.deckDao().update(deck().copy(nameDeck = "Stale", updatedAt = MIDDLE))
+        assertFalse(second.pushChangesToCloud(uid))
+        assertTrue(second.syncWithCloud(uid))
+        assertEquals("Newest", secondDb.deckDao().getById("deck")?.nameDeck)
     }
 
     @Test
-    fun lastWriteWins_cloudNewer() = runBlocking {
-        // 1. Local có bản cũ
-        insertDeck("deck-lww2", "Bản Local cũ", "2026-01-01T00:00:00Z")
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
+    fun softDeleteReachesSecondDevice() = runBlocking {
+        seedFirstDevice()
+        assertTrue(first.syncWithCloud(uid))
+        assertTrue(second.syncWithCloud(uid))
+        firstDb.deckDao().softDeleteWithWords("deck", LATE)
+        assertTrue(first.syncWithCloud(uid))
+        assertTrue(second.syncWithCloud(uid))
 
-        // 2. Thiết bị khác sửa trên Cloud (mô phỏng bằng DB thứ 2)
-        val context2 = ApplicationProvider.getApplicationContext<Context>()
-        val db2 = AppDatabase.getInstance(context2)
-        val sync2 = FirestoreSyncManager(
-            appContext = context2,
-            userDao = db2.userDao(),
-            deckDao = db2.deckDao(),
-            wordDao = db2.wordDao(),
-            studyHistoryDao = db2.studyHistoryDao(),
-            settingDao = db2.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080),
-        )
-        db2.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
-        delay(100)
-        db2.deckDao().insert(Deck(
-            deckId = "deck-lww2",
-            userId = testUserId,
-            nameDeck = "Bản Cloud mới",
-            updatedAt = Instant.now().toString(),
-            createAt = "2026-01-01T00:00:00Z"
-        ))
-        assertTrue(sync2.pushChangesToCloud(testUserId))
-        db2.close()
-
-        // 3. Thiết bị đầu kéo về: phải nhận bản Cloud mới hơn
-        assertTrue(syncManager.pullChangesFromCloud(testUserId))
-
-        val local = db.deckDao().getByIdIncludingDeleted("deck-lww2")
-        assertEquals("Bản Cloud mới", local!!.nameDeck)
+        assertNull(secondDb.deckDao().getById("deck"))
+        assertNull(secondDb.wordDao().getById("word"))
+        assertEquals(true, secondDb.deckDao().getByIdIncludingDeleted("deck")?.deleted)
+        assertEquals(true, secondDb.wordDao().getByIdIncludingDeleted("word")?.deleted)
     }
 
     @Test
-    fun softDelete_synced() = runBlocking {
-        insertDeck("deck-del", "Sẽ xóa")
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
+    fun offlineEditIsUploadedAutomaticallyOnReconnect() = runBlocking {
+        val connectivity = MutableStateFlow(false)
+        firestore.disableNetwork().await()
+        val autoSync = launch { first.runAutoSync(MutableStateFlow(uid), connectivity) }
+        try {
+            withTimeout(5_000) { first.isOffline.first { it } }
+            seedFirstDevice()
+            assertFalse(first.syncWithCloud(uid))
+            assertNull(first.lastSyncedAt.value)
+            assertNotNull(firstDb.wordDao().getById("word"))
 
-        // Xóa mềm
-        db.deckDao().insert(Deck(
-            deckId = "deck-del",
-            userId = testUserId,
-            nameDeck = "Sẽ xóa",
-            updatedAt = Instant.now().toString(),
-            createAt = "2026-01-01T00:00:00Z",
-            deleted = true
-        ))
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
-
-        // Kéo từ thiết bị khác
-        val context2 = ApplicationProvider.getApplicationContext<Context>()
-        val db2 = AppDatabase.getInstance(context2)
-        val sync2 = FirestoreSyncManager(
-            appContext = context2,
-            userDao = db2.userDao(),
-            deckDao = db2.deckDao(),
-            wordDao = db2.wordDao(),
-            studyHistoryDao = db2.studyHistoryDao(),
-            settingDao = db2.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080),
-        )
-        db2.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
-        assertTrue(sync2.pullChangesFromCloud(testUserId))
-
-        val pulled = db2.deckDao().getByIdIncludingDeleted("deck-del")
-        assertNotNull(pulled)
-        assertTrue("Phải mang cờ deleted", pulled!!.deleted)
-        db2.close()
+            firestore.enableNetwork().await()
+            val document = firestore.collection("users").document(uid).collection("words").document("word")
+            assertFalse(document.get(Source.SERVER).await().exists())
+            connectivity.value = true
+            withTimeout(20_000) {
+                while (!document.get(Source.SERVER).await().exists()) delay(100)
+                first.lastSyncedAt.first { it != null }
+            }
+            assertFalse(first.isOffline.value)
+            assertTrue(second.syncWithCloud(uid))
+            assertEquals(word(), secondDb.wordDao().getById("word"))
+        } finally {
+            autoSync.cancelAndJoin()
+        }
     }
 
-    @Test
-    fun setting_synced() = runBlocking {
-        val setting = Setting(
-            userId = testUserId,
-            darkMode = true,
-            reminderEnable = true,
-            reminderTime = "07:00",
-            updatedAt = Instant.now().toString()
-        )
-        db.settingDao().upsert(setting)
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
-
-        val context2 = ApplicationProvider.getApplicationContext<Context>()
-        val db2 = AppDatabase.getInstance(context2)
-        val sync2 = FirestoreSyncManager(
-            appContext = context2,
-            userDao = db2.userDao(),
-            deckDao = db2.deckDao(),
-            wordDao = db2.wordDao(),
-            studyHistoryDao = db2.studyHistoryDao(),
-            settingDao = db2.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080),
-        )
-        db2.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
-        assertTrue(sync2.pullChangesFromCloud(testUserId))
-
-        val pulled = db2.settingDao().getByUserId(testUserId)
-        assertNotNull(pulled)
-        assertTrue(pulled!!.darkMode)
-        assertTrue(pulled.reminderEnable)
-        assertEquals("07:00", pulled.reminderTime)
-        db2.close()
+    private suspend fun seedFirstDevice() {
+        firstDb.deckDao().insert(deck())
+        firstDb.wordDao().insert(word())
+        firstDb.studyHistoryDao().insertAll(listOf(history()))
     }
 
-    @Test
-    fun history_synced() = runBlocking {
-        insertDeck("deck-h", "Tổ history")
-        insertWord("word-h", "deck-h", "test")
+    private fun deck() = Deck(
+        deckId = "deck", userId = uid, nameDeck = "Words", createAt = EARLY, updatedAt = EARLY,
+    )
 
-        val history = StudyHistory(
-            entryId = "hist-1",
-            wordId = "word-h",
-            result = "correct",
-            mode = "flashcard",
-            createdAt = Instant.now().toString()
-        )
-        db.studyHistoryDao().insertAll(listOf(history))
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
+    private fun word() = Word(
+        wordId = "word", deckId = "deck", term = "nest", meaning = "tổ chim",
+        status = WordStatus.BIRD.storage, lastReviewedAt = EARLY, createAt = EARLY, updatedAt = EARLY,
+    )
 
-        val context2 = ApplicationProvider.getApplicationContext<Context>()
-        val db2 = AppDatabase.getInstance(context2)
-        val sync2 = FirestoreSyncManager(
-            appContext = context2,
-            userDao = db2.userDao(),
-            deckDao = db2.deckDao(),
-            wordDao = db2.wordDao(),
-            studyHistoryDao = db2.studyHistoryDao(),
-            settingDao = db2.settingDao(),
-            remote = FirestoreRemoteDataSource(emulatorHost = "10.0.2.2", emulatorPort = 8080),
-        )
-        db2.userDao().insert(User(testUserId, "test@test.com", "hash", "Tester", true, Instant.now().toString()))
-        // Cần có từ trước khi kéo history
-        db2.deckDao().insert(Deck("deck-h", testUserId, "Tổ history", updatedAt = Instant.now().toString(), createAt = Instant.now().toString()))
-        db2.wordDao().insert(Word(
-            wordId = "word-h",
-            deckId = "deck-h",
-            term = "test",
-            meaning = "test",
-            updatedAt = Instant.now().toString(),
-            createAt = Instant.now().toString()
-        ))
-        assertTrue(sync2.pullChangesFromCloud(testUserId))
+    private fun history() = StudyHistory(
+        entryId = "history", wordId = "word", mode = "quiz", result = "correct", createdAt = EARLY,
+    )
 
-        val pulled = db2.studyHistoryDao().getAllHistoryByUser(testUserId)
-        assertEquals(1, pulled.size)
-        assertEquals("hist-1", pulled[0].entryId)
-        db2.close()
-    }
-
-    @Test
-    fun offlineEdit_pushedOnReconnect() = runBlocking {
-        // Mô phỏng offline: đẩy thất bại
-        // (Không thể tắt emulator dễ dàng, nên test logic bằng cách verify không throw)
-        insertDeck("deck-off", "Offline edit")
-        // Vẫn đẩy thành công vì emulator đang chạy
-        assertTrue(syncManager.pushChangesToCloud(testUserId))
-
-        val pulled = db.deckDao().getByIdIncludingDeleted("deck-off")
-        assertNotNull(pulled)
+    private companion object {
+        const val EARLY = "2026-05-01T00:00:00Z"
+        const val MIDDLE = "2026-05-02T00:00:00Z"
+        const val LATE = "2026-05-03T00:00:00Z"
     }
 }
