@@ -38,7 +38,7 @@ import com.wordnest.data.local.entity.Word
         QuizOption::class,
         StudyHistory::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

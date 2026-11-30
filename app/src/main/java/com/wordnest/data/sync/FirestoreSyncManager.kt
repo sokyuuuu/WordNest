@@ -6,6 +6,7 @@ import android.net.Network
 import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import com.wordnest.data.local.dao.DeckDao
+import com.wordnest.data.local.dao.SettingDao
 import com.wordnest.data.local.dao.StudyHistoryDao
 import com.wordnest.data.local.dao.UserDao
 import com.wordnest.data.local.dao.WordDao
@@ -52,6 +53,7 @@ class FirestoreSyncManager(
     private val deckDao: DeckDao,
     private val wordDao: WordDao,
     private val studyHistoryDao: StudyHistoryDao,
+    private val settingDao: SettingDao,
     private val remote: SyncRemoteDataSource = FirestoreRemoteDataSource(),
 ) {
     private val TAG = "FirestoreSyncManager"
@@ -86,7 +88,8 @@ class FirestoreSyncManager(
                         deckDao.observeAllDecksByUser(uid),
                         wordDao.observeAllWordsByUser(uid),
                         studyHistoryDao.observeAllHistoryByUser(uid),
-                    ) { _, _, _ -> Unit }
+                        settingDao.observeByUserId(uid),
+                    ) { _, _, _, _ -> Unit }
                         .debounce(PUSH_DEBOUNCE_MS)
                         .collect { pushChangesToCloud(uid) }
                 }
@@ -127,6 +130,11 @@ class FirestoreSyncManager(
                 remote.uploadStudyHistory(userId, pendingHistory)
                 pushedEntryIds += pendingHistory.map { it.entryId }
                 Log.d(TAG, "Đã đẩy ${pendingHistory.size} history lên cloud cho user $userId")
+            }
+
+            settingDao.getByUserId(userId)?.let { setting ->
+                remote.uploadSetting(userId, setting)
+                Log.d(TAG, "Đã đẩy setting lên cloud cho user $userId")
             }
         } catch (e: CancellationException) {
             throw e
@@ -174,6 +182,16 @@ class FirestoreSyncManager(
                 }
             }
             Log.d(TAG, "Đã kéo ${remoteDecks.size} decks, ${remoteWords.size} words và $importedHistory history từ cloud")
+
+            // 4. Kéo cài đặt (Last-Write-Wins theo updated_at)
+            val remoteSetting = remote.fetchSetting(userId)
+            if (remoteSetting != null) {
+                val localSetting = settingDao.getByUserId(userId)
+                if (localSetting == null || isRemoteNewer(remoteSetting.updatedAt, localSetting.updatedAt)) {
+                    settingDao.upsert(remoteSetting.copy(userId = userId))
+                    Log.d(TAG, "Đã kéo setting từ cloud cho user $userId")
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -195,12 +213,37 @@ class FirestoreSyncManager(
             ensureUserRow(newUserId)
             val deckUpdated = deckDao.migrateUserIdFromTo(oldUserId, newUserId)
             Log.d(TAG, "Đã cập nhật $deckUpdated Deck user_id từ $oldUserId sang $newUserId")
+            migrateSetting(oldUserId, newUserId)
             Log.d(TAG, "Migration từ Khách -> Tài khoản $newUserId hoàn tất thành công")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi trong quá trình migration dữ liệu", e)
         }
+    }
+
+    /**
+     * Gộp cài đặt Khách sang Tài khoản. Nếu tài khoản đã có cài đặt thì giữ bản mới hơn
+     * (Last-Write-Wins); dòng cài đặt Khách luôn được dọn để không lẫn sang lần sau.
+     */
+    private suspend fun migrateSetting(oldUserId: String, newUserId: String) {
+        val guest = settingDao.getByUserId(oldUserId) ?: return
+        val account = settingDao.getByUserId(newUserId)
+        if (account == null) {
+            settingDao.upsert(guest.copy(userId = newUserId))
+        } else if (isRemoteNewer(guest.updatedAt, account.updatedAt)) {
+            settingDao.upsert(
+                account.copy(
+                    reminderEnable = guest.reminderEnable,
+                    reminderTime = guest.reminderTime,
+                    darkMode = guest.darkMode,
+                    ttsEnable = guest.ttsEnable,
+                    autoSuggestEnabled = guest.autoSuggestEnabled,
+                    updatedAt = guest.updatedAt,
+                )
+            )
+        }
+        settingDao.deleteByUserId(oldUserId)
     }
 
     /** Khóa ngoại Deck → User yêu cầu có bản ghi User cho uid trước khi ghi Tổ. */
