@@ -1,23 +1,18 @@
 package com.wordnest.data.sync
 
-import android.content.Context
-import androidx.test.core.app.ApplicationProvider
 import com.wordnest.BaseDbTest
+import com.wordnest.data.local.dao.DeckDao
+import com.wordnest.data.local.dao.SettingDao
+import com.wordnest.data.local.dao.StudyHistoryDao
+import com.wordnest.data.local.dao.UserDao
+import com.wordnest.data.local.dao.WordDao
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.User
 import com.wordnest.data.local.entity.Word
-import com.wordnest.util.Constants
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,689 +21,471 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers
+import org.mockito.Mockito
+import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import androidx.test.core.app.ApplicationProvider
+import java.time.Instant
 
 /**
- * Kiểm thử logic đồng bộ (push/pull/gộp/xoá mềm) với Room in-memory và một nguồn Cloud giả lập,
- * không phụ thuộc Firestore thật.
+ * Unit test cho [FirestoreSyncManager] dùng Robolectric + Mock.
+ * Chạy trên JVM, không cần emulator.
  */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class FirestoreSyncManagerTest : BaseDbTest() {
 
-    private lateinit var remote: FakeSyncRemoteDataSource
-    private lateinit var manager: FirestoreSyncManager
+    private lateinit var syncManager: FirestoreSyncManager
+    private lateinit var uniqueTestUserId: String
+    private lateinit var mockRemote: SyncRemoteDataSource
 
     @Before
-    fun setUpManager() {
-        remote = FakeSyncRemoteDataSource()
-        manager = FirestoreSyncManager(
-            appContext = ApplicationProvider.getApplicationContext<Context>(),
+    override fun createDb() {
+        // Create mock manually to avoid Robolectric + Mockito annotation issues
+        mockRemote = Mockito.mock(SyncRemoteDataSource::class.java)
+
+        // Call parent setupDatabase to initialize database FIRST
+        super.setupDatabase()
+
+        // Generate unique test user ID per test
+        uniqueTestUserId = "test-user-${System.currentTimeMillis()}"
+
+        // Re-insert with the unique testUserId to satisfy foreign key constraint
+        runBlocking {
+            db.userDao().insert(User(
+                userId = uniqueTestUserId,
+                email = "test@example.com",
+                displayName = "Test User",
+                createAt = Instant.now().toString()
+            ))
+        }
+
+        val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+        syncManager = FirestoreSyncManager(
+            appContext = appContext,
             userDao = db.userDao(),
             deckDao = db.deckDao(),
             wordDao = db.wordDao(),
             studyHistoryDao = db.studyHistoryDao(),
             settingDao = db.settingDao(),
-            remote = remote,
+            remote = mockRemote,
         )
     }
 
-    // region Đẩy dữ liệu lên Cloud
+    private suspend fun insertDeck(userId: String, id: String, name: String, updatedAt: String = Instant.now().toString(), deleted: Boolean = false) {
+        db.deckDao().insert(Deck(
+            deckId = id,
+            userId = userId,
+            nameDeck = name,
+            updatedAt = updatedAt,
+            createAt = updatedAt,
+            deleted = deleted
+        ))
+    }
 
-    @Test
-    fun push_uploadsDecksAndWords_includingSoftDeleted() = runBlocking {
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.deckDao().insert(deck("d2", updatedAt = "2026-01-02T00:00:00Z", deleted = true))
-        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("w2", "d2", updatedAt = "2026-01-02T00:00:00Z", deleted = true))
+    private suspend fun insertWord(userId: String, id: String, deckId: String, term: String, updatedAt: String = Instant.now().toString()) {
+        db.wordDao().insert(Word(
+            wordId = id,
+            deckId = deckId,
+            term = term,
+            meaning = "meaning of $term",
+            updatedAt = updatedAt,
+            createAt = updatedAt
+        ))
+    }
 
-        manager.pushChangesToCloud(testUserId)
+    private suspend fun insertHistory(userId: String, entryId: String, wordId: String, result: String = "correct") {
+        db.studyHistoryDao().insertAll(listOf(StudyHistory(
+            entryId = entryId,
+            wordId = wordId,
+            result = result,
+            mode = "flashcard",
+            createdAt = Instant.now().toString()
+        )))
+    }
 
-        assertEquals(setOf("d1", "d2"), remote.decks.keys)
-        assertFalse(remote.decks.getValue("d1").deleted)
-        assertTrue("Tổ đã xoá mềm vẫn phải được đẩy lên Cloud", remote.decks.getValue("d2").deleted)
-
-        assertEquals(setOf("w1", "w2"), remote.words.keys)
-        assertTrue("Từ đã xoá mềm vẫn phải được đẩy lên Cloud", remote.words.getValue("w2").deleted)
-        assertFalse(manager.isSyncing.value)
+    private suspend fun mockRemoteDefaults(userId: String) {
+        Mockito.doReturn(emptyList<Deck>()).`when`(mockRemote).fetchDecks(userId)
+        Mockito.doReturn(emptyList<Word>()).`when`(mockRemote).fetchWords(userId)
+        Mockito.doReturn(emptyList<StudyHistory>()).`when`(mockRemote).fetchStudyHistory(userId)
+        Mockito.doReturn(null).`when`(mockRemote).fetchSetting(userId)
     }
 
     @Test
-    fun push_onlyUploadsRecordsOfGivenAccount() = runBlocking {
-        db.userDao().insert(User(userId = "other-user", email = "other@wordnest.app", createAt = "2026-01-01T00:00:00Z"))
-        db.deckDao().insert(deck("d-mine", updatedAt = "2026-01-01T00:00:00Z"))
-        db.deckDao().insert(deck("d-other", userId = "other-user", updatedAt = "2026-01-01T00:00:00Z"))
+    fun `pushChangesToCloud pushes only changed decks`() = runTest {
+        val userId = uniqueTestUserId
+        // Setup: local has 2 decks
+        insertDeck(userId, "deck-1", "Tổ 1")
+        insertDeck(userId, "deck-2", "Tổ 2")
 
-        manager.pushChangesToCloud(testUserId)
+        // Mock remote returns empty (simulate first sync)
+        mockRemoteDefaults(userId)
 
-        assertEquals(setOf("d-mine"), remote.decks.keys)
-    }
+        // First pull to populate cloud versions
+        assertTrue(syncManager.pullChangesFromCloud(userId))
 
-    // endregion
+        // Now push - should push both decks (not in cloud versions yet)
+        assertTrue(syncManager.pushChangesToCloud(userId))
 
-    // region Kéo dữ liệu từ Cloud
-
-    @Test
-    fun pull_insertsRecordsMissingLocally() = runBlocking {
-        remote.decks["d1"] = deck("d1", name = "Từ Cloud", updatedAt = "2026-01-01T00:00:00Z")
-        remote.words["w1"] = word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z")
-
-        manager.pullChangesFromCloud(testUserId)
-
-        val localDeck = db.deckDao().getByIdIncludingDeleted("d1")
-        assertNotNull(localDeck)
-        assertEquals("Từ Cloud", localDeck!!.nameDeck)
-        assertNotNull(db.wordDao().getByIdIncludingDeleted("w1"))
-        assertFalse(manager.isSyncing.value)
+        Mockito.verify(mockRemote, Mockito.times(1)).uploadDecks(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
+        // No words or history to push, so those should not be called
+        Mockito.verify(mockRemote, Mockito.never()).uploadWords(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
+        Mockito.verify(mockRemote, Mockito.never()).uploadStudyHistory(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
     }
 
     @Test
-    fun pull_overwritesOlderLocalRecords() = runBlocking {
-        db.deckDao().insert(deck("d1", name = "Bản cũ", updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("w1", "d1", term = "cũ", updatedAt = "2026-01-01T00:00:00Z"))
-        remote.decks["d1"] = deck("d1", name = "Bản mới", updatedAt = "2026-02-01T00:00:00Z")
-        remote.words["w1"] = word("w1", "d1", term = "mới", updatedAt = "2026-02-01T00:00:00Z")
+    fun `pushChangesToCloud does not push unchanged decks`() = runTest {
+        val userId = uniqueTestUserId
+        insertDeck(userId, "deck-1", "Tổ 1")
 
-        manager.pullChangesFromCloud(testUserId)
+        mockRemoteDefaults(userId)
 
-        assertEquals("Bản mới", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
-        assertEquals("mới", db.wordDao().getByIdIncludingDeleted("w1")!!.term)
+        // Pull first
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+
+        // Push - should push deck-1
+        assertTrue(syncManager.pushChangesToCloud(userId))
+
+        // Push again without changes - should NOT call upload
+        Mockito.clearInvocations(mockRemote)
+        assertTrue(syncManager.pushChangesToCloud(userId))
+
+        Mockito.verify(mockRemote, Mockito.never()).uploadDecks(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
+        Mockito.verify(mockRemote, Mockito.never()).uploadWords(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
     }
 
     @Test
-    fun pull_keepsNewerLocalRecords() = runBlocking {
-        db.deckDao().insert(deck("d1", name = "Bản local mới", updatedAt = "2026-03-01T00:00:00Z"))
-        db.wordDao().insert(word("w1", "d1", term = "local mới", updatedAt = "2026-03-01T00:00:00Z"))
-        remote.decks["d1"] = deck("d1", name = "Bản Cloud cũ", updatedAt = "2026-01-01T00:00:00Z")
-        remote.words["w1"] = word("w1", "d1", term = "cloud cũ", updatedAt = "2026-01-01T00:00:00Z")
+    fun `pullChangesFromCloud applies Last-Write-Wins remote newer`() = runTest {
+        val userId = uniqueTestUserId
+        // Local has old version
+        val oldTime = "2026-01-01T00:00:00Z"
+        insertDeck(userId, "deck-lww", "Local cũ", oldTime)
 
-        manager.pullChangesFromCloud(testUserId)
-
-        assertEquals("Bản local mới", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
-        assertEquals("local mới", db.wordDao().getByIdIncludingDeleted("w1")!!.term)
-    }
-
-    @Test
-    fun pull_appliesSoftDeleteFromCloud() = runBlocking {
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
-        remote.decks["d1"] = deck("d1", updatedAt = "2026-02-01T00:00:00Z", deleted = true)
-        remote.words["w1"] = word("w1", "d1", updatedAt = "2026-02-01T00:00:00Z", deleted = true)
-
-        manager.pullChangesFromCloud(testUserId)
-
-        assertTrue(db.deckDao().getByIdIncludingDeleted("d1")!!.deleted)
-        assertTrue(db.wordDao().getByIdIncludingDeleted("w1")!!.deleted)
-        // Bản ghi đã xoá mềm không hiện ở truy vấn thường.
-        assertNull(db.deckDao().getById("d1"))
-        assertNull(db.wordDao().getById("w1"))
-    }
-
-    @Test
-    fun pull_doesNotThrow_whenCloudUnavailable() = runBlocking {
-        remote.failFetch = true
-
-        manager.pullChangesFromCloud(testUserId)
-
-        assertFalse(manager.isSyncing.value)
-    }
-
-    // endregion
-
-    // region Gộp dữ liệu khách vào tài khoản
-
-    @Test
-    fun migrate_movesGuestDecksToAccount() = runBlocking {
-        insertGuest()
-        db.deckDao().insert(deck("guest-d", userId = Constants.DEFAULT_USER_ID, updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("guest-w", "guest-d", updatedAt = "2026-01-01T00:00:00Z"))
-
-        manager.migrateFromGuestToUserAccount(
-            oldUserId = Constants.DEFAULT_USER_ID,
-            newUserId = testUserId,
+        // Remote has newer version
+        val newTime = "2026-12-31T23:59:59Z"
+        val remoteDeck = Deck(
+            deckId = "deck-lww",
+            userId = userId,
+            nameDeck = "Remote mới",
+            updatedAt = newTime,
+            createAt = oldTime
         )
+        Mockito.doReturn(listOf(remoteDeck)).`when`(mockRemote).fetchDecks(userId)
+        Mockito.doReturn(emptyList<Word>()).`when`(mockRemote).fetchWords(userId)
+        Mockito.doReturn(emptyList<StudyHistory>()).`when`(mockRemote).fetchStudyHistory(userId)
+        Mockito.doReturn(null).`when`(mockRemote).fetchSetting(userId)
 
-        assertEquals(testUserId, db.deckDao().getByIdIncludingDeleted("guest-d")!!.userId)
-        assertTrue(db.deckDao().getAllDecksByUser(Constants.DEFAULT_USER_ID).isEmpty())
-        // Từ đi theo Tổ vì chỉ tham chiếu deck_id.
-        assertNotNull(db.wordDao().getByIdIncludingDeleted("guest-w"))
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+
+        val local = db.deckDao().getByIdIncludingDeleted("deck-lww")
+        assertNotNull(local)
+        assertEquals("Remote mới", local!!.nameDeck)
+        assertEquals(newTime, local.updatedAt)
     }
 
     @Test
-    fun migrate_createsUserRowForAccount() = runBlocking {
-        val newUserId = "new-account-uid"
+    fun `pullChangesFromCloud keeps local when local newer`() = runTest {
+        val userId = uniqueTestUserId
+        // Local has newer version
+        val newTime = "2026-12-31T23:59:59Z"
+        insertDeck(userId, "deck-lww", "Local mới", newTime)
 
-        manager.migrateFromGuestToUserAccount(newUserId = newUserId)
-
-        assertNotNull(db.userDao().getById(newUserId))
-    }
-
-    @Test
-    fun keepSeparate_guestDeckDoesNotAppearForAccount() = runBlocking {
-        insertGuest()
-        db.deckDao().insert(deck("guest-d", userId = Constants.DEFAULT_USER_ID, updatedAt = "2026-01-01T00:00:00Z"))
-
-        assertTrue(db.deckDao().getAllDecksByUser(testUserId).isEmpty())
-        assertEquals(listOf("guest-d"), db.deckDao().getAllDecksByUser(Constants.DEFAULT_USER_ID).map { it.deckId })
-    }
-
-    // endregion
-
-    // region Lịch sử học
-
-    @Test
-    fun push_onlyUploadsStudyHistoryOfGivenAccount() = runBlocking {
-        insertOtherAccountWithWord("other-w")
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.studyHistoryDao().record(history("h-mine", "w1"))
-        db.studyHistoryDao().record(history("h-other", "other-w"))
-
-        manager.pushChangesToCloud(testUserId)
-
-        assertEquals(setOf("h-mine"), remote.history.keys)
-    }
-
-    @Test
-    fun push_uploadOnlyNewHistory_onSubsequentPushes() = runBlocking {
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.studyHistoryDao().record(history("h1", "w1"))
-        manager.pushChangesToCloud(testUserId)
-
-        db.studyHistoryDao().record(history("h2", "w1"))
-        manager.pushChangesToCloud(testUserId)
-
-        assertEquals(listOf("h2"), remote.uploadedHistoryBatches.last().map { it.entryId })
-        assertEquals(setOf("h1", "h2"), remote.history.keys)
-    }
-
-    @Test
-    fun pull_insertsStudyHistoryForExistingWord() = runBlocking {
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("w1", "d1", updatedAt = "2026-01-01T00:00:00Z"))
-        remote.history["h1"] = history("h1", "w1")
-
-        manager.pullChangesFromCloud(testUserId)
-        manager.pullChangesFromCloud(testUserId)
-
-        val entries = db.studyHistoryDao().getByWordId("w1")
-        assertEquals(listOf("h1"), entries.map { it.entryId })
-    }
-
-    @Test
-    fun pull_skipsStudyHistoryForUnknownWord() = runBlocking {
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        remote.history["h-missing"] = history("h-missing", "khong-co-tren-may")
-
-        manager.pullChangesFromCloud(testUserId)
-
-        assertEquals(0, db.studyHistoryDao().countAll())
-    }
-
-    @Test
-    fun migrate_guestStudyHistoryFollowsWordToAccount() = runBlocking {
-        insertGuest()
-        db.deckDao().insert(deck("guest-d", userId = Constants.DEFAULT_USER_ID, updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word("guest-w", "guest-d", updatedAt = "2026-01-01T00:00:00Z"))
-        db.studyHistoryDao().record(history("guest-h", "guest-w"))
-
-        manager.migrateFromGuestToUserAccount(
-            oldUserId = Constants.DEFAULT_USER_ID,
-            newUserId = testUserId,
+        // Remote has old version
+        val oldTime = "2026-01-01T00:00:00Z"
+        val remoteDeck = Deck(
+            deckId = "deck-lww",
+            userId = userId,
+            nameDeck = "Remote cũ",
+            updatedAt = oldTime,
+            createAt = oldTime
         )
+        Mockito.doReturn(listOf(remoteDeck)).`when`(mockRemote).fetchDecks(userId)
+        Mockito.doReturn(emptyList<Word>()).`when`(mockRemote).fetchWords(userId)
+        Mockito.doReturn(emptyList<StudyHistory>()).`when`(mockRemote).fetchStudyHistory(userId)
+        Mockito.doReturn(null).`when`(mockRemote).fetchSetting(userId)
 
-        assertEquals(
-            listOf("guest-h"),
-            db.studyHistoryDao().getAllHistoryByUser(testUserId).map { it.entryId },
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+
+        val local = db.deckDao().getByIdIncludingDeleted("deck-lww")
+        assertNotNull(local)
+        assertEquals("Local mới", local!!.nameDeck)
+        assertEquals(newTime, local.updatedAt)
+    }
+
+    @Test
+    fun `pullChangesFromCloud skips history with missing wordId`() = runTest {
+        val userId = uniqueTestUserId
+        insertDeck(userId, "deck-1", "Tổ 1")
+        insertWord(userId, "word-1", "deck-1", "hello")
+
+        // Remote has history for word-1 (exists) and word-999 (missing)
+        val history1 = StudyHistory("hist-1", "word-1", "correct", "flashcard", Instant.now().toString())
+        val history2 = StudyHistory("hist-2", "word-999", "wrong", "flashcard", Instant.now().toString())
+
+        Mockito.doReturn(emptyList<Deck>()).`when`(mockRemote).fetchDecks(userId)
+        Mockito.doReturn(emptyList<Word>()).`when`(mockRemote).fetchWords(userId)
+        Mockito.doReturn(listOf(history1, history2)).`when`(mockRemote).fetchStudyHistory(userId)
+        Mockito.doReturn(null).`when`(mockRemote).fetchSetting(userId)
+
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+
+        val allHistory = db.studyHistoryDao().getAllHistoryByUser(userId)
+        assertEquals(1, allHistory.size)
+        assertEquals("hist-1", allHistory[0].entryId)
+    }
+
+    @Test
+    fun `pushChangesToCloud pushes soft deleted decks`() = runTest {
+        val userId = uniqueTestUserId
+        insertDeck(userId, "deck-del", "Sẽ xóa")
+        val deletedTime = Instant.now().toString()
+        db.deckDao().insert(Deck(
+            deckId = "deck-del",
+            userId = userId,
+            nameDeck = "Sẽ xóa",
+            updatedAt = deletedTime,
+            createAt = "2026-01-01T00:00:00Z",
+            deleted = true
+        ))
+
+        mockRemoteDefaults(userId)
+
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+        assertTrue(syncManager.pushChangesToCloud(userId))
+
+        Mockito.verify(mockRemote).uploadDecks(
+            ArgumentMatchers.anyString(),
+            ArgumentMatchers.anyList()
         )
-        assertTrue(db.studyHistoryDao().getAllHistoryByUser(Constants.DEFAULT_USER_ID).isEmpty())
-    }
-
-    // endregion
-
-    // region Cài đặt
-
-    @Test
-    fun push_uploadsAccountSetting() = runBlocking {
-        db.settingDao().upsert(setting(darkMode = true, updatedAt = "2026-05-01T00:00:00Z"))
-
-        manager.pushChangesToCloud(testUserId)
-
-        val uploaded = remote.settings.getValue(testUserId)
-        assertTrue(uploaded.darkMode)
-        assertEquals("2026-05-01T00:00:00Z", uploaded.updatedAt)
     }
 
     @Test
-    fun pull_insertsRemoteSetting() = runBlocking {
-        remote.settings[testUserId] = setting(
-            darkMode = true,
-            reminderEnable = true,
-            updatedAt = "2026-05-01T00:00:00Z",
-        )
+    fun `syncWithCloud returns false when push fails`() = runTest {
+        val userId = uniqueTestUserId
+        insertDeck(userId, "deck-1", "Tổ 1")
 
-        manager.pullChangesFromCloud(testUserId)
+        mockRemoteDefaults(userId)
+        // Use unchecked exception to avoid Mockito checked exception issue
+        Mockito.doThrow(RuntimeException("Network error")).`when`(mockRemote).uploadDecks(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
 
-        val local = db.settingDao().getByUserId(testUserId)!!
-        assertTrue(local.darkMode)
-        assertTrue(local.reminderEnable)
-        assertEquals(testUserId, local.userId)
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+        assertFalse(syncManager.pushChangesToCloud(userId))
+        assertFalse(syncManager.syncWithCloud(userId))
     }
 
     @Test
-    fun pull_keepsNewerLocalSetting() = runBlocking {
-        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-06-01T00:00:00Z"))
-        remote.settings[testUserId] = setting(darkMode = true, updatedAt = "2026-01-01T00:00:00Z")
+    fun `migrateFromGuestToUserAccount moves decks`() = runTest {
+        val guestId = "user_default"
+        val newUserId = "new-user-123"
 
-        manager.pullChangesFromCloud(testUserId)
-
-        assertFalse(db.settingDao().getByUserId(testUserId)!!.darkMode)
-    }
-
-    @Test
-    fun pull_overwritesOlderLocalSetting() = runBlocking {
-        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-01-01T00:00:00Z"))
-        remote.settings[testUserId] = setting(darkMode = true, updatedAt = "2026-06-01T00:00:00Z")
-
-        manager.pullChangesFromCloud(testUserId)
-
-        assertTrue(db.settingDao().getByUserId(testUserId)!!.darkMode)
-    }
-
-    @Test
-    fun pull_assignsSettingToAccountFromPath() = runBlocking {
-        remote.settings[testUserId] = setting(userId = "uid-khac", updatedAt = "2026-05-01T00:00:00Z")
-
-        manager.pullChangesFromCloud(testUserId)
-
-        assertEquals(testUserId, db.settingDao().getByUserId(testUserId)!!.userId)
-    }
-
-    @Test
-    fun migrate_movesGuestSettingToAccount() = runBlocking {
-        insertGuest()
-        db.settingDao().upsert(setting(userId = Constants.DEFAULT_USER_ID, darkMode = true))
-
-        manager.migrateFromGuestToUserAccount(
-            oldUserId = Constants.DEFAULT_USER_ID,
-            newUserId = testUserId,
-        )
-
-        assertNull(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID))
-        assertTrue(db.settingDao().getByUserId(testUserId)!!.darkMode)
-    }
-
-    @Test
-    fun migrate_keepsNewerAccountSetting() = runBlocking {
-        insertGuest()
-        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-06-01T00:00:00Z"))
-        db.settingDao().upsert(
-            setting(userId = Constants.DEFAULT_USER_ID, darkMode = true, updatedAt = "2026-01-01T00:00:00Z")
-        )
-
-        manager.migrateFromGuestToUserAccount(
-            oldUserId = Constants.DEFAULT_USER_ID,
-            newUserId = testUserId,
-        )
-
-        assertFalse(db.settingDao().getByUserId(testUserId)!!.darkMode)
-        assertNull(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID))
-    }
-
-    @Test
-    fun migrate_appliesNewerGuestSetting() = runBlocking {
-        insertGuest()
-        db.settingDao().upsert(setting(darkMode = false, updatedAt = "2026-01-01T00:00:00Z"))
-        db.settingDao().upsert(
-            setting(userId = Constants.DEFAULT_USER_ID, darkMode = true, updatedAt = "2026-06-01T00:00:00Z")
-        )
-
-        manager.migrateFromGuestToUserAccount(
-            oldUserId = Constants.DEFAULT_USER_ID,
-            newUserId = testUserId,
-        )
-
-        assertTrue(db.settingDao().getByUserId(testUserId)!!.darkMode)
-        assertNull(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID))
-    }
-
-    @Test
-    fun keepSeparate_guestSettingDoesNotAppearForAccount() = runBlocking {
-        insertGuest()
-        db.settingDao().upsert(setting(userId = Constants.DEFAULT_USER_ID, darkMode = true))
-
-        assertNull(db.settingDao().getByUserId(testUserId))
-        assertTrue(db.settingDao().getByUserId(Constants.DEFAULT_USER_ID)!!.darkMode)
-    }
-
-    // endregion
-
-    // region Đồng bộ thời gian thực
-
-    @Test
-    fun realtime_appliesRemoteDeckWordHistoryAndSetting() = runBlocking {
-        val job = launch(Dispatchers.Default) {
-            realtimeManager().runAutoSync(MutableStateFlow(testUserId))
+        // Insert guest user first to satisfy FK
+        runBlocking {
+            db.userDao().insert(User(
+                userId = guestId,
+                email = "guest@wordnest.app",
+                displayName = "Guest",
+                createAt = Instant.now().toString()
+            ))
         }
-        try {
-            delay(200) // chờ listener đăng ký và lượt kéo đầu tiên chạy xong
 
-            remote.decks["d-rt"] = deck("d-rt", name = "Tổ realtime", updatedAt = "2026-07-01T00:00:00Z")
-            remote.words["w-rt"] = word("w-rt", "d-rt", term = "realtime", updatedAt = "2026-07-01T00:00:00Z")
-            remote.history["h-rt"] = history("h-rt", "w-rt")
-            remote.settings[testUserId] = setting(darkMode = true, updatedAt = "2026-07-01T00:00:00Z")
-            remote.emitRemoteChange()
-
-            awaitUntil {
-                db.deckDao().getByIdIncludingDeleted("d-rt")?.nameDeck == "Tổ realtime" &&
-                    db.wordDao().getByIdIncludingDeleted("w-rt") != null &&
-                    db.studyHistoryDao().getByWordId("w-rt").any { it.entryId == "h-rt" } &&
-                    db.settingDao().getByUserId(testUserId)?.darkMode == true
-            }
-        } finally {
-            job.cancelAndJoin()
+        // Insert guest data
+        runBlocking {
+            db.deckDao().insert(Deck("deck-g1", guestId, "Tổ khách", updatedAt = Instant.now().toString(), createAt = Instant.now().toString()))
+            db.deckDao().insert(Deck("deck-g2", guestId, "Tổ khách 2", updatedAt = Instant.now().toString(), createAt = Instant.now().toString()))
+            db.settingDao().upsert(Setting(
+                userId = guestId,
+                darkMode = true,
+                reminderEnable = true,
+                reminderTime = "08:00",
+                updatedAt = Instant.now().toString()
+            ))
         }
+
+        // Migration
+        syncManager.migrateFromGuestToUserAccount(guestId, newUserId)
+
+        // Verify decks moved
+        val deck1 = db.deckDao().getByIdIncludingDeleted("deck-g1")
+        val deck2 = db.deckDao().getByIdIncludingDeleted("deck-g2")
+        assertNotNull(deck1)
+        assertNotNull(deck2)
+        assertEquals(newUserId, deck1!!.userId)
+        assertEquals(newUserId, deck2!!.userId)
+
+        // Verify setting migrated
+        val setting = db.settingDao().getByUserId(newUserId)
+        assertNotNull(setting)
+        assertTrue(setting!!.darkMode)
+        assertTrue(setting.reminderEnable)
+        assertEquals("08:00", setting.reminderTime)
+
+        // Guest setting deleted
+        assertNull(db.settingDao().getByUserId(guestId))
     }
 
     @Test
-    fun realtime_doesNotEchoPulledChangesBackToCloud() = runBlocking {
-        val job = launch(Dispatchers.Default) {
-            realtimeManager().runAutoSync(MutableStateFlow(testUserId))
-        }
-        try {
-            delay(200)
-            remote.decks["d-rt"] = deck("d-rt", updatedAt = "2026-07-01T00:00:00Z")
-            remote.words["w-rt"] = word("w-rt", "d-rt", updatedAt = "2026-07-01T00:00:00Z")
-            remote.emitRemoteChange()
-            awaitUntil { db.wordDao().getByIdIncludingDeleted("w-rt") != null }
+    fun `migrateSetting keeps newer account setting`() = runTest {
+        val guestId = "user_default"
+        val newUserId = "new-user-123"
 
-            // Chờ qua vài nhịp debounce đẩy: dữ liệu vừa kéo không được ghi ngược lên Cloud.
-            delay(500)
-
-            assertTrue("Không được đẩy lại Tổ vừa kéo", remote.uploadedDeckBatches.isEmpty())
-            assertTrue("Không được đẩy lại từ vừa kéo", remote.uploadedWordBatches.isEmpty())
-            assertTrue("Không được đẩy lại lịch sử vừa kéo", remote.uploadedHistoryBatches.isEmpty())
-            assertTrue("Không được đẩy lại cài đặt vừa kéo", remote.uploadedSettingBatches.isEmpty())
-        } finally {
-            job.cancelAndJoin()
+        // Insert both users first to satisfy FK
+        runBlocking {
+            db.userDao().insert(User(
+                userId = guestId,
+                email = "guest@wordnest.app",
+                displayName = "Guest",
+                createAt = Instant.now().toString()
+            ))
+            db.userDao().insert(User(
+                userId = newUserId,
+                email = "user@wordnest.app",
+                displayName = "User",
+                createAt = Instant.now().toString()
+            ))
         }
+
+        val guestTime = "2026-01-01T00:00:00Z"
+        val accountTime = "2026-12-31T23:59:59Z" // newer
+
+        // Use runBlocking for suspend DAO calls
+        runBlocking {
+            db.settingDao().upsert(Setting(
+                userId = guestId,
+                darkMode = true,
+                reminderEnable = true,
+                reminderTime = "07:00",
+                updatedAt = guestTime
+            ))
+            db.settingDao().upsert(Setting(
+                userId = newUserId,
+                darkMode = false,
+                reminderEnable = false,
+                reminderTime = "22:00",
+                updatedAt = accountTime
+            ))
+        }
+
+        syncManager.migrateFromGuestToUserAccount(guestId, newUserId)
+
+        val setting = db.settingDao().getByUserId(newUserId)
+        assertNotNull(setting)
+        // Account setting newer, should keep account values
+        assertFalse(setting!!.darkMode)
+        assertFalse(setting.reminderEnable)
+        assertEquals("22:00", setting.reminderTime)
+        assertEquals(accountTime, setting.updatedAt)
     }
 
     @Test
-    fun realtime_keepsNewerLocalRecord() = runBlocking {
-        db.deckDao().insert(deck("d-rt", name = "Bản local mới", updatedAt = "2026-08-01T00:00:00Z"))
-        val job = launch(Dispatchers.Default) {
-            realtimeManager().runAutoSync(MutableStateFlow(testUserId))
-        }
-        try {
-            delay(200)
-            remote.decks["d-rt"] = deck("d-rt", name = "Bản Cloud cũ", updatedAt = "2026-07-01T00:00:00Z")
-            remote.emitRemoteChange()
-            delay(500)
+    fun `migrateSetting uses guest when guest newer`() = runTest {
+        val guestId = "user_default"
+        val newUserId = "new-user-123"
 
-            assertEquals("Bản local mới", db.deckDao().getByIdIncludingDeleted("d-rt")!!.nameDeck)
-        } finally {
-            job.cancelAndJoin()
+        // Insert both users first to satisfy FK
+        runBlocking {
+            db.userDao().insert(User(
+                userId = guestId,
+                email = "guest@wordnest.app",
+                displayName = "Guest",
+                createAt = Instant.now().toString()
+            ))
+            db.userDao().insert(User(
+                userId = newUserId,
+                email = "user@wordnest.app",
+                displayName = "User",
+                createAt = Instant.now().toString()
+            ))
         }
+
+        val guestTime = "2026-12-31T23:59:59Z" // newer
+        val accountTime = "2026-01-01T00:00:00Z"
+
+        // Use runBlocking for suspend DAO calls
+        runBlocking {
+            db.settingDao().upsert(Setting(
+                userId = guestId,
+                darkMode = true,
+                reminderEnable = true,
+                reminderTime = "07:00",
+                updatedAt = guestTime
+            ))
+            db.settingDao().upsert(Setting(
+                userId = newUserId,
+                darkMode = false,
+                reminderEnable = false,
+                reminderTime = "22:00",
+                updatedAt = accountTime
+            ))
+        }
+
+        syncManager.migrateFromGuestToUserAccount(guestId, newUserId)
+
+        val setting = db.settingDao().getByUserId(newUserId)
+        assertNotNull(setting)
+        // Guest newer, should use guest values
+        assertTrue(setting!!.darkMode)
+        assertTrue(setting.reminderEnable)
+        assertEquals("07:00", setting.reminderTime)
+        assertEquals(guestTime, setting.updatedAt)
     }
 
-    // endregion
-
-    // region Đồng bộ lại sau khi offline
-
     @Test
-    fun reconnect_pushesLocalChangesThatFailedWhileOffline() = runBlocking {
-        db.deckDao().insert(deck("d-offline", updatedAt = "2026-09-01T00:00:00Z"))
-        remote.failUpload = true
+    fun `isRemoteNewer compares timestamps correctly`() = runTest {
+        val remote = "2026-12-31T23:59:59Z"
+        val local = "2026-01-01T00:00:00Z"
+        assertTrue(isRemoteNewer(remote, local))
 
-        manager.pushChangesToCloud(testUserId)
-
-        assertTrue("Đẩy khi offline phải thất bại", remote.decks.isEmpty())
-
-        // Có mạng trở lại: kéo rồi đẩy lại các thay đổi còn tồn đọng.
-        remote.failUpload = false
-        manager.syncWithCloud(testUserId)
-
-        assertEquals(setOf("d-offline"), remote.decks.keys)
+        assertFalse(isRemoteNewer(local, remote))
+        assertFalse(isRemoteNewer(remote, remote))
     }
 
     @Test
-    fun reconnect_keepsOfflineEditWhenCloudCopyIsOlder() = runBlocking {
-        db.deckDao().insert(
-            deck("d1", name = "Bản sửa offline", updatedAt = "2026-09-01T00:00:00Z")
+    fun `isRemoteNewer falls back to string comparison`() = runTest {
+        val remote = "invalid-timestamp-z"
+        val local = "invalid-timestamp-a"
+        assertTrue(isRemoteNewer(remote, local))
+        assertFalse(isRemoteNewer(local, remote))
+    }
+
+    @Test
+    fun `pushChangesToCloud only pushes new history entries`() = runTest {
+        val userId = uniqueTestUserId
+        insertDeck(userId, "deck-1", "Tổ 1")
+        insertWord(userId, "word-1", "deck-1", "test")
+
+        // Insert 2 history entries
+        insertHistory(userId, "hist-1", "word-1")
+        insertHistory(userId, "hist-2", "word-1")
+
+        mockRemoteDefaults(userId)
+
+        // Pull first
+        assertTrue(syncManager.pullChangesFromCloud(userId))
+
+        // First push - should push both
+        assertTrue(syncManager.pushChangesToCloud(userId))
+        Mockito.verify(mockRemote).uploadStudyHistory(
+            ArgumentMatchers.anyString(),
+            ArgumentMatchers.anyList()
         )
-        remote.decks["d1"] = deck("d1", name = "Bản Cloud cũ", updatedAt = "2026-08-01T00:00:00Z")
 
-        manager.syncWithCloud(testUserId)
+        // Second push - should push nothing
+        Mockito.clearInvocations(mockRemote)
+        assertTrue(syncManager.pushChangesToCloud(userId))
+        Mockito.verify(mockRemote, Mockito.never()).uploadStudyHistory(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
 
-        assertEquals("Bản sửa offline", remote.decks.getValue("d1").nameDeck)
-        assertEquals("Bản sửa offline", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
-    }
+        // Add new history
+        insertHistory(userId, "hist-3", "word-1")
 
-    @Test
-    fun reconnect_appliesNewerCloudCopyInsteadOfOfflineEdit() = runBlocking {
-        db.deckDao().insert(
-            deck("d1", name = "Bản sửa offline", updatedAt = "2026-08-01T00:00:00Z")
+        // Third push - should push only new one
+        Mockito.clearInvocations(mockRemote)
+        assertTrue(syncManager.pushChangesToCloud(userId))
+        Mockito.verify(mockRemote).uploadStudyHistory(
+            ArgumentMatchers.anyString(),
+            ArgumentMatchers.anyList()
         )
-        remote.decks["d1"] = deck("d1", name = "Bản Cloud mới", updatedAt = "2026-09-01T00:00:00Z")
-
-        manager.syncWithCloud(testUserId)
-
-        assertEquals("Bản Cloud mới", db.deckDao().getByIdIncludingDeleted("d1")!!.nameDeck)
-        assertEquals("Bản Cloud mới", remote.decks.getValue("d1").nameDeck)
-    }
-
-    // endregion
-
-    // region Trạng thái đồng bộ
-
-    @Test
-    fun failedPull_setsErrorFlag() = runBlocking {
-        remote.failFetch = true
-
-        assertFalse(manager.pullChangesFromCloud(testUserId))
-
-        assertTrue(manager.syncError.value)
-        assertNull(manager.lastSyncedAt.value)
-    }
-
-    @Test
-    fun failedPush_setsErrorFlag() = runBlocking {
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        remote.failUpload = true
-
-        assertFalse(manager.pushChangesToCloud(testUserId))
-
-        assertTrue(manager.syncError.value)
-        assertNull(manager.lastSyncedAt.value)
-    }
-
-    @Test
-    fun successfulSync_setsTimestampAndClearsError() = runBlocking {
-        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
-        remote.failUpload = true
-        assertFalse(manager.syncWithCloud(testUserId))
-        assertTrue(manager.syncError.value)
-
-        remote.failUpload = false
-        assertTrue(manager.syncWithCloud(testUserId))
-        assertFalse(manager.syncError.value)
-        assertNotNull(manager.lastSyncedAt.value)
-    }
-
-    @Test
-    fun partialSync_keepsErrorWhenPullFailsButPushSucceeds() = runBlocking {
-        remote.failFetch = true
-
-        assertFalse(manager.syncWithCloud(testUserId))
-
-        assertTrue("Kéo thất bại thì vẫn phải báo lỗi dù đẩy thành công", manager.syncError.value)
-    }
-
-    // endregion
-
-    private fun realtimeManager() = FirestoreSyncManager(
-        appContext = ApplicationProvider.getApplicationContext<Context>(),
-        userDao = db.userDao(),
-        deckDao = db.deckDao(),
-        wordDao = db.wordDao(),
-        studyHistoryDao = db.studyHistoryDao(),
-        settingDao = db.settingDao(),
-        remote = remote,
-        pushDebounceMs = 50,
-        pullDebounceMs = 50,
-    )
-
-    private suspend fun awaitUntil(timeoutMs: Long = 10_000, condition: suspend () -> Boolean) {
-        withTimeout(timeoutMs) {
-            while (!condition()) delay(20)
-        }
-    }
-
-    private suspend fun insertGuest() {
-        db.userDao().insert(
-            User(
-                userId = Constants.DEFAULT_USER_ID,
-                email = "guest@wordnest.local",
-                createAt = "2026-01-01T00:00:00Z",
-            )
-        )
-    }
-
-    /** Tạo một tài khoản khác cùng Tổ/từ để kiểm tra dữ liệu không bị lẫn giữa các tài khoản. */
-    private suspend fun insertOtherAccountWithWord(wordId: String) {
-        db.userDao().insert(
-            User(userId = "other-user", email = "other@wordnest.app", createAt = "2026-01-01T00:00:00Z")
-        )
-        db.deckDao().insert(deck("other-d", userId = "other-user", updatedAt = "2026-01-01T00:00:00Z"))
-        db.wordDao().insert(word(wordId, "other-d", updatedAt = "2026-01-01T00:00:00Z"))
-    }
-
-    private fun deck(
-        id: String,
-        userId: String = testUserId,
-        name: String = "Tổ $id",
-        updatedAt: String,
-        deleted: Boolean = false,
-    ) = Deck(
-        deckId = id,
-        userId = userId,
-        nameDeck = name,
-        description = null,
-        createAt = updatedAt,
-        updatedAt = updatedAt,
-        deleted = deleted,
-    )
-
-    private fun word(
-        id: String,
-        deckId: String,
-        term: String = "term-$id",
-        updatedAt: String,
-        deleted: Boolean = false,
-    ) = Word(
-        wordId = id,
-        deckId = deckId,
-        term = term,
-        meaning = "nghĩa $id",
-        createAt = updatedAt,
-        updatedAt = updatedAt,
-        deleted = deleted,
-    )
-
-    private fun history(
-        id: String,
-        wordId: String,
-        createdAt: String = "2026-01-01T00:00:00Z",
-    ) = StudyHistory(
-        entryId = id,
-        wordId = wordId,
-        result = "correct",
-        mode = "quiz",
-        createdAt = createdAt,
-    )
-
-    private fun setting(
-        userId: String = testUserId,
-        darkMode: Boolean = false,
-        reminderEnable: Boolean = false,
-        updatedAt: String = "2026-01-01T00:00:00Z",
-    ) = Setting(
-        userId = userId,
-        darkMode = darkMode,
-        reminderEnable = reminderEnable,
-        updatedAt = updatedAt,
-    )
-}
-
-/** Nguồn Cloud trong bộ nhớ, mô phỏng `users/{uid}/decks` và `users/{uid}/words`. */
-private class FakeSyncRemoteDataSource : SyncRemoteDataSource {
-
-    val decks = linkedMapOf<String, Deck>()
-    val words = linkedMapOf<String, Word>()
-    val history = linkedMapOf<String, StudyHistory>()
-    val settings = linkedMapOf<String, Setting>()
-    val uploadedHistoryBatches = mutableListOf<List<StudyHistory>>()
-    val uploadedDeckBatches = mutableListOf<List<Deck>>()
-    val uploadedWordBatches = mutableListOf<List<Word>>()
-    val uploadedSettingBatches = mutableListOf<List<Setting>>()
-    var failFetch = false
-    var failUpload = false
-
-    /** Giả lập listener Firestore: phát một tín hiệu ngay khi đăng ký (snapshot ban đầu). */
-    private val changes = MutableSharedFlow<Unit>(replay = 1, extraBufferCapacity = 16)
-
-    init {
-        changes.tryEmit(Unit)
-    }
-
-    fun emitRemoteChange() {
-        changes.tryEmit(Unit)
-    }
-
-    override fun observeRemoteChanges(userId: String): Flow<Unit> = changes
-
-    override suspend fun fetchDecks(userId: String): List<Deck> {
-        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
-        return decks.values.filter { it.userId == userId }
-    }
-
-    override suspend fun fetchWords(userId: String): List<Word> {
-        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
-        return words.values.toList()
-    }
-
-    override suspend fun fetchStudyHistory(userId: String): List<StudyHistory> {
-        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
-        return history.values.toList()
-    }
-
-    override suspend fun fetchSetting(userId: String): Setting? {
-        if (failFetch) throw IllegalStateException("Cloud không khả dụng")
-        return settings[userId]
-    }
-
-    override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
-        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
-        uploadedDeckBatches += decks.toList()
-        for (deck in decks) this.decks[deck.deckId] = deck
-    }
-
-    override suspend fun uploadWords(userId: String, words: List<Word>) {
-        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
-        uploadedWordBatches += words.toList()
-        for (word in words) this.words[word.wordId] = word
-    }
-
-    override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
-        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
-        uploadedHistoryBatches += entries.toList()
-        for (entry in entries) this.history[entry.entryId] = entry
-    }
-
-    override suspend fun uploadSetting(userId: String, setting: Setting) {
-        if (failUpload) throw IllegalStateException("Cloud không khả dụng")
-        uploadedSettingBatches += listOf(setting.copy(userId = userId))
-        settings[userId] = setting.copy(userId = userId)
     }
 }

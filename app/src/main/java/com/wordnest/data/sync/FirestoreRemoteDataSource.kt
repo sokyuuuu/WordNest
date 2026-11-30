@@ -5,6 +5,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.QuerySnapshot
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.DeckStyle
@@ -21,11 +22,33 @@ import java.time.Instant
 /**
  * Bản thật của [SyncRemoteDataSource], đọc/ghi Firestore tại
  * `users/{uid}/decks` và `users/{uid}/words`.
+ *
+ * Nếu đặt biến môi trường `FIRESTORE_EMULATOR_HOST=host:port` (hoặc truyền
+ * `emulatorHost`/`emulatorPort` khi tạo), sẽ tự kết nối emulator thay vì production.
  */
-class FirestoreRemoteDataSource : SyncRemoteDataSource {
+class FirestoreRemoteDataSource(
+    private val emulatorHost: String? = null,
+    private val emulatorPort: Int? = null,
+) : SyncRemoteDataSource {
 
     /** Khởi tạo lười để việc tạo manager không ném lỗi khi Firebase chưa sẵn sàng (ví dụ trong test). */
-    private val db by lazy { FirebaseFirestore.getInstance() }
+    private val db by lazy {
+        val instance = FirebaseFirestore.getInstance()
+        val host = emulatorHost ?: System.getenv("FIRESTORE_EMULATOR_HOST")?.split(":")?.first()
+        val port = emulatorPort
+            ?: System.getenv("FIRESTORE_EMULATOR_HOST")?.split(":")?.last()?.toIntOrNull()
+            ?: System.getenv("FIRESTORE_EMULATOR_PORT")?.toIntOrNull()
+
+        if (host != null && port != null) {
+            val settings = FirebaseFirestoreSettings.Builder()
+                .setHost("$host:$port")
+                .setSslEnabled(false)
+                .build()
+            instance.firestoreSettings = settings
+            Log.d(TAG, "Đã cấu hình Firestore emulator: $host:$port")
+        }
+        instance
+    }
 
     private fun userDocument(userId: String) = db.collection("users").document(userId)
 
