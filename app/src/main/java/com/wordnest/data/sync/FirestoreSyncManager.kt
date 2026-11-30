@@ -83,6 +83,14 @@ class FirestoreSyncManager(
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing
 
+    /** Lần đồng bộ gần nhất bị lỗi (mất mạng, Cloud không khả dụng...). */
+    private val _syncError = MutableStateFlow(false)
+    val syncError: StateFlow<Boolean> = _syncError
+
+    /** Thời điểm đồng bộ thành công gần nhất, dùng hiển thị trong Cài đặt. */
+    private val _lastSyncedAt = MutableStateFlow<Instant?>(null)
+    val lastSyncedAt: StateFlow<Instant?> = _lastSyncedAt
+
     private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Chạy đồng bộ ngoài vòng đời ViewModel để không bị hủy khi màn Đăng nhập đóng. */
@@ -135,10 +143,15 @@ class FirestoreSyncManager(
     /**
      * Kéo dữ liệu mới nhất rồi đẩy các thay đổi local còn tồn đọng.
      * Dùng khi có mạng trở lại hoặc khi Cloud báo thay đổi.
+     * Trả về `false` nếu một trong hai chiều thất bại.
      */
-    suspend fun syncWithCloud(userId: String) {
-        pullChangesFromCloud(userId)
-        pushChangesToCloud(userId)
+    suspend fun syncWithCloud(userId: String): Boolean {
+        val pulled = pullChangesFromCloud(userId)
+        val pushed = pushChangesToCloud(userId)
+        // Chỉ coi là đồng bộ thành công khi cả kéo và đẩy đều thành công.
+        _syncError.value = !(pulled && pushed)
+        if (pulled && pushed) _lastSyncedAt.value = Instant.now()
+        return pulled && pushed
     }
 
     /**
@@ -183,11 +196,14 @@ class FirestoreSyncManager(
                 cloudSettingVersions[userId] = setting.updatedAt
                 Log.d(TAG, "Đã đẩy setting lên cloud cho user $userId")
             }
+            _syncError.value = false
+            _lastSyncedAt.value = Instant.now()
             true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi push changes lên cloud", e)
+            _syncError.value = true
             false
         } finally {
             _isSyncing.value = false
@@ -197,7 +213,7 @@ class FirestoreSyncManager(
     /**
      * Kéo dữ liệu từ Cloud về Room.
      */
-    suspend fun pullChangesFromCloud(userId: String) = syncMutex.withLock {
+    suspend fun pullChangesFromCloud(userId: String): Boolean = syncMutex.withLock {
         _isSyncing.value = true
         try {
             ensureUserRow(userId)
@@ -256,10 +272,14 @@ class FirestoreSyncManager(
                 }
                 cloudSettingVersions[userId] = remoteSetting.updatedAt
             }
+            _lastSyncedAt.value = Instant.now()
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi pull changes từ cloud", e)
+            _syncError.value = true
+            false
         } finally {
             _isSyncing.value = false
         }
