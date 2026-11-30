@@ -46,6 +46,7 @@ fun HomeScreen(
     onSeeAllDecks: () -> Unit = {},
     onOpenDeck: (String) -> Unit = {},
     onCreateDeck: () -> Unit = {},
+    userName: String? = null, // null = chưa đăng nhập
 ) {
     val eggDay by viewModel.eggDay.collectAsStateWithLifecycle()
     val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
@@ -63,7 +64,7 @@ fun HomeScreen(
         // Lời chào
         Column {
             Text(
-                text = "Chào Khoa 👋",
+                text = if (userName != null && userName.isNotBlank()) "Chào $userName 👋" else "Chào bạn 👋",
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
             )

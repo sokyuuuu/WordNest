@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -137,6 +138,7 @@ fun SettingsScreen(
 
         AccountSection(
             user = authViewModel.user.collectAsStateWithLifecycle().value,
+            isSyncing = authViewModel.isSyncing.collectAsStateWithLifecycle().value,
             onLoginClick = onLoginClick,
             onSignOut = authViewModel::signOut,
         )
@@ -300,65 +302,90 @@ fun SettingsScreen(
 @Composable
 private fun AccountSection(
     user: FirebaseUser?,
+    isSyncing: Boolean,
     onLoginClick: () -> Unit,
     onSignOut: () -> Unit,
 ) {
     WnSectionLabel("Tài khoản")
     WnCard(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-                .then(if (user == null) Modifier.clickable(onClick = onLoginClick) else Modifier),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (user == null) {
-                IconTile(
-                    icon = Icons.Filled.AccountCircle,
-                    background = MaterialTheme.colorScheme.primaryContainer,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Chưa đăng nhập",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+                    .then(if (user == null) Modifier.clickable(onClick = onLoginClick) else Modifier),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (user == null) {
+                    IconTile(
+                        icon = Icons.Filled.AccountCircle,
+                        background = MaterialTheme.colorScheme.primaryContainer,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
-                    Text(
-                        text = "Dữ liệu chỉ lưu trên máy này",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Chưa đăng nhập",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = "Dữ liệu chỉ lưu trên máy này",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    WnTextLink(text = "Đăng nhập", onClick = onLoginClick)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = (user.displayName ?: "?").take(1).uppercase(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = user.displayName ?: "Người dùng",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                        Text(
+                            text = user.email ?: "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    WnTextLink(text = "Đăng xuất", onClick = onSignOut)
                 }
-                WnTextLink(text = "Đăng nhập", onClick = onLoginClick)
-            } else {
-                Box(
+            }
+
+            AnimatedVisibility(visible = isSyncing) {
+                Row(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = (user.displayName ?: "?").take(1).uppercase(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                }
-                Column(modifier = Modifier.weight(1f)) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = user.displayName ?: "Người dùng",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = user.email ?: "",
+                        text = "Đang đồng bộ dữ liệu...",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
-                WnTextLink(text = "Đăng xuất", onClick = onSignOut)
             }
         }
     }

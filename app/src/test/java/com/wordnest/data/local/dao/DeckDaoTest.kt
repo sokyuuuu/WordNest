@@ -262,4 +262,29 @@ class DeckDaoTest : BaseDbTest() {
             cancelAndIgnoreRemainingEvents()
         }
     }
+
+    @Test
+    fun migrateUserIdFromTo_changesUserIdCorrectly() = runTest {
+        val oldUserId = "user_default"
+        val newUserId = "google_user_123"
+        
+        // Cần tạo user trước để thỏa mãn khóa ngoại
+        val userDao = db.userDao()
+        userDao.insert(com.wordnest.data.local.entity.User(userId = oldUserId, email = "guest@nest.com", createAt = "2026-01-01T00:00:00Z"))
+        userDao.insert(com.wordnest.data.local.entity.User(userId = newUserId, email = "google@nest.com", createAt = "2026-01-01T00:00:00Z"))
+        
+        // 1. Insert decks với user id khác nhau
+        deckDao.insert(newDeck(id = "d1").copy(userId = oldUserId))
+        deckDao.insert(newDeck(id = "d2").copy(userId = oldUserId))
+        
+        // 2. Chạy migration
+        val affected = deckDao.migrateUserIdFromTo(oldUserId, newUserId)
+        assertEquals(2, affected)
+        
+        // 3. Kiểm tra kết quả
+        assertEquals(0, deckDao.getDecksByUser(oldUserId).size)
+        val migratedDecks = deckDao.getDecksByUser(newUserId)
+        assertEquals(2, migratedDecks.size)
+        assertTrue(migratedDecks.all { it.userId == newUserId })
+    }
 }
