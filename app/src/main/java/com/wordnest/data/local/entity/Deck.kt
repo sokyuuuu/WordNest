@@ -28,16 +28,16 @@ data class Deck(
     val deckId: String = UUID.randomUUID().toString(),
 
     @ColumnInfo(name = "user_id")
-    val userId: String,
+    val userId: String = "",
 
     @ColumnInfo(name = "name_deck")
-    val nameDeck: String,
+    val nameDeck: String = "",
 
     @ColumnInfo(name = "description")
     val description: String? = null,
 
     @ColumnInfo(name = "create_at")
-    val createAt: String,
+    val createAt: String = "",
 
     @ColumnInfo(name = "icon")
     val icon: String = DeckStyle.DEFAULT_ICON,

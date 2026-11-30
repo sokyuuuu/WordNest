@@ -38,6 +38,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     /** Khởi tạo Sync Manager với DeckDao & WordDao lấy từ Room Database. */
     private val db = com.wordnest.data.local.AppDatabase.getInstance(application)
     private val syncManager = FirestoreSyncManager(
+        userDao = db.userDao(),
         deckDao = db.deckDao(),
         wordDao = db.wordDao()
     )
@@ -69,8 +70,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     _showMigrationPrompt.value = true
                 } else {
                     // Không có dữ liệu khách -> Đồng bộ Cloud cho tài khoản này ngay
-                    syncManager.pushChangesToCloud(firebaseUser.uid)
-                    syncManager.pullChangesFromCloud(firebaseUser.uid)
+                    syncManager.runInBackground {
+                        syncManager.pushChangesToCloud(firebaseUser.uid)
+                        syncManager.pullChangesFromCloud(firebaseUser.uid)
+                    }
                 }
                 _loginState.value = LoginUiState.Idle
             } catch (e: Exception) {
@@ -86,7 +89,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun confirmMigration() {
         val user = pendingFirebaseUser ?: return
         _showMigrationPrompt.value = false
-        viewModelScope.launch {
+        syncManager.runInBackground {
             syncManager.migrateFromGuestToUserAccount(
                 oldUserId = "user_default",
                 newUserId = user.uid
@@ -100,7 +103,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     fun declineMigration() {
         val user = pendingFirebaseUser ?: return
         _showMigrationPrompt.value = false
-        viewModelScope.launch {
+        syncManager.runInBackground {
             syncManager.pullChangesFromCloud(user.uid)
         }
     }

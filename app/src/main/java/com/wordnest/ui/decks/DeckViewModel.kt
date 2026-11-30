@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -48,11 +49,11 @@ sealed interface DeckEvent {
  */
 class DeckViewModel(
     private val deckRepository: DeckRepository,
-    private val userId: String = Constants.DEFAULT_USER_ID,
+    private val currentUserId: StateFlow<String> = MutableStateFlow(Constants.DEFAULT_USER_ID),
 ) : ViewModel() {
 
-    val uiState: StateFlow<DeckListUiState> = deckRepository
-        .observeDecksWithStats(userId)
+    val uiState: StateFlow<DeckListUiState> = currentUserId
+        .flatMapLatest { deckRepository.observeDecksWithStats(it) }
         .map { list -> DeckListUiState(decks = list, isLoading = false) }
         .stateIn(
             scope = viewModelScope,
@@ -75,7 +76,7 @@ class DeckViewModel(
     val events: SharedFlow<DeckEvent> = _events.asSharedFlow()
 
     fun observeDecksWithStats(): Flow<List<DeckWithStats>> =
-        deckRepository.observeDecksWithStats(userId)
+        currentUserId.flatMapLatest { deckRepository.observeDecksWithStats(it) }
 
     fun observeDeckById(deckId: String): Flow<Deck?> =
         deckRepository.observeDeckById(deckId)
@@ -101,7 +102,7 @@ class DeckViewModel(
         viewModelScope.launch {
             try {
                 deckRepository.createDeck(
-                    userId = userId,
+                    userId = currentUserId.value,
                     name = name,
                     description = description,
                     icon = icon,
@@ -136,7 +137,7 @@ class DeckViewModel(
             try {
                 deckRepository.updateDeck(
                     deckId = deckId,
-                    userId = userId,
+                    userId = currentUserId.value,
                     newName = newName,
                     newDescription = newDescription,
                     newIcon = newIcon,

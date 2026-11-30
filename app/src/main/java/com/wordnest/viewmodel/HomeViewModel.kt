@@ -12,8 +12,10 @@ import com.wordnest.util.Constants
 import com.wordnest.util.WordStatus
 import com.wordnest.util.calculateEggDay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDate
@@ -23,7 +25,7 @@ class HomeViewModel internal constructor(
     studyDays: Flow<Set<LocalDate>>,
     source: StudyWordSource,
     deckRepository: DeckRepository,
-    userId: String = Constants.DEFAULT_USER_ID,
+    currentUserId: StateFlow<String> = MutableStateFlow(Constants.DEFAULT_USER_ID),
     todayProvider: () -> LocalDate = LocalDate::now,
 ) : AndroidViewModel(application) {
 
@@ -32,6 +34,7 @@ class HomeViewModel internal constructor(
         studyDays = application.appContainer().studyDayRepository.studyDays,
         source = application.appContainer().roomStudyWordSource,
         deckRepository = application.appContainer().deckRepository,
+        currentUserId = application.appContainer().authRepository.currentUserId,
     )
 
     val eggDay: StateFlow<Int> = studyDays
@@ -51,7 +54,7 @@ class HomeViewModel internal constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     private val decksFlow: Flow<List<DeckWithStats>> =
-        deckRepository.observeDecksWithStats(userId)
+        currentUserId.flatMapLatest { deckRepository.observeDecksWithStats(it) }
 
     /** Tối đa 2 Tổ mới nhất (theo create_at DESC) để hiển thị trên Trang chủ (NOI1). */
     val topDecks: StateFlow<List<DeckWithStats>> = decksFlow
