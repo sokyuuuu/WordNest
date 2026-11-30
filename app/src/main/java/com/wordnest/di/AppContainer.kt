@@ -37,7 +37,7 @@ class AppContainer(context: Context) {
     val authRepository: AuthRepository by lazy { AuthRepository(appContext) }
 
     val syncManager: FirestoreSyncManager by lazy {
-        FirestoreSyncManager(database.userDao(), database.deckDao(), database.wordDao())
+        FirestoreSyncManager(appContext, database.userDao(), database.deckDao(), database.wordDao())
     }
 
     val deckRepository: DeckRepository by lazy {

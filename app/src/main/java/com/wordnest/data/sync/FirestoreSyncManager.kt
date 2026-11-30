@@ -1,5 +1,8 @@
 package com.wordnest.data.sync
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -18,8 +21,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -45,6 +52,7 @@ internal fun isRemoteNewer(remoteUpdatedAt: String, localUpdatedAt: String): Boo
  */
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class FirestoreSyncManager(
+    private val appContext: Context,
     private val userDao: UserDao,
     private val deckDao: DeckDao,
     private val wordDao: WordDao
@@ -71,11 +79,27 @@ class FirestoreSyncManager(
         currentUserId
             .collectLatest { uid ->
                 if (uid == Constants.DEFAULT_USER_ID) return@collectLatest
-                pullChangesFromCloud(uid)
-                combine(deckDao.observeAllDecksByUser(uid), wordDao.observeAllWordsByUser(uid)) { _, _ -> Unit }
-                    .debounce(PUSH_DEBOUNCE_MS)
-                    .collectLatest { pushChangesToCloud(uid) }
+                coroutineScope {
+                    launch {
+                        networkAvailable().collectLatest { pullChangesFromCloud(uid) }
+                    }
+                    combine(deckDao.observeAllDecksByUser(uid), wordDao.observeAllWordsByUser(uid)) { _, _ -> Unit }
+                        .debounce(PUSH_DEBOUNCE_MS)
+                        .collectLatest { pushChangesToCloud(uid) }
+                }
             }
+    }
+
+    /** Phát tín hiệu mỗi khi có mạng (kể cả ngay lúc đăng ký nếu đang online). */
+    private fun networkAvailable(): Flow<Unit> = callbackFlow {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                trySend(Unit)
+            }
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        awaitClose { manager.unregisterNetworkCallback(callback) }
     }
 
     /**
