@@ -1,0 +1,25 @@
+package com.wordnest.data.sync
+
+import com.wordnest.data.local.entity.Deck
+import com.wordnest.data.local.entity.Word
+
+/**
+ * Nguồn dữ liệu Cloud dùng cho đồng bộ.
+ *
+ * Tách thành interface để [FirestoreSyncManager] kiểm thử được mà không cần Firestore thật;
+ * bản chạy thật là [FirestoreRemoteDataSource].
+ */
+interface SyncRemoteDataSource {
+
+    /** Toàn bộ Tổ của người dùng trên Cloud (kể cả bản ghi đã xoá mềm). */
+    suspend fun fetchDecks(userId: String): List<Deck>
+
+    /** Toàn bộ từ của người dùng trên Cloud (kể cả bản ghi đã xoá mềm). */
+    suspend fun fetchWords(userId: String): List<Word>
+
+    /** Ghi đè danh sách Tổ lên Cloud theo khoá `deckId`. */
+    suspend fun uploadDecks(userId: String, decks: List<Deck>)
+
+    /** Ghi đè danh sách từ lên Cloud theo khoá `wordId`. */
+    suspend fun uploadWords(userId: String, words: List<Word>)
+}
