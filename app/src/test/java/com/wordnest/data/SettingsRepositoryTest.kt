@@ -1,6 +1,10 @@
 package com.wordnest.data
 
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.wordnest.BaseDbTest
+import com.wordnest.data.local.AppDatabase
 import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.User
 import com.wordnest.util.Constants
@@ -39,6 +43,42 @@ class SettingsRepositoryTest : BaseDbTest() {
     @Test
     fun defaults_whenNoRowExists() = runBlocking {
         assertEquals(AppSettings(), repository.settings.first())
+    }
+
+    @Test
+    fun guestTheme_savesWhenExistingDatabaseHasNoGuest() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "guest-theme.db"
+        val guestId = MutableStateFlow(Constants.DEFAULT_USER_ID)
+        try {
+            val previous = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
+            try {
+                assertNull(previous.userDao().getById(guestId.value))
+            } finally {
+                previous.close()
+            }
+
+            val current = AppDatabase.open(context, name)
+            try {
+                val guestSettings = SettingsRepository(current.settingDao(), guestId)
+                guestSettings.setDarkMode(true)
+                assertEquals(AppSettings(darkMode = true), guestSettings.settings.first())
+            } finally {
+                current.close()
+            }
+
+            val reopened = AppDatabase.open(context, name)
+            try {
+                val guestSettings = SettingsRepository(reopened.settingDao(), guestId)
+                assertTrue(guestSettings.settings.first().darkMode)
+                guestSettings.setDarkMode(false)
+                assertEquals(AppSettings(), guestSettings.settings.first())
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            context.deleteDatabase(name)
+        }
     }
 
     @Test
