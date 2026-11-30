@@ -500,6 +500,53 @@ class FirestoreSyncManagerTest : BaseDbTest() {
 
     // endregion
 
+    // region Trạng thái đồng bộ
+
+    @Test
+    fun failedPull_setsErrorFlag() = runBlocking {
+        remote.failFetch = true
+
+        assertFalse(manager.pullChangesFromCloud(testUserId))
+
+        assertTrue(manager.syncError.value)
+        assertNull(manager.lastSyncedAt.value)
+    }
+
+    @Test
+    fun failedPush_setsErrorFlag() = runBlocking {
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        remote.failUpload = true
+
+        assertFalse(manager.pushChangesToCloud(testUserId))
+
+        assertTrue(manager.syncError.value)
+        assertNull(manager.lastSyncedAt.value)
+    }
+
+    @Test
+    fun successfulSync_setsTimestampAndClearsError() = runBlocking {
+        db.deckDao().insert(deck("d1", updatedAt = "2026-01-01T00:00:00Z"))
+        remote.failUpload = true
+        assertFalse(manager.syncWithCloud(testUserId))
+        assertTrue(manager.syncError.value)
+
+        remote.failUpload = false
+        assertTrue(manager.syncWithCloud(testUserId))
+        assertFalse(manager.syncError.value)
+        assertNotNull(manager.lastSyncedAt.value)
+    }
+
+    @Test
+    fun partialSync_keepsErrorWhenPullFailsButPushSucceeds() = runBlocking {
+        remote.failFetch = true
+
+        assertFalse(manager.syncWithCloud(testUserId))
+
+        assertTrue("Kéo thất bại thì vẫn phải báo lỗi dù đẩy thành công", manager.syncError.value)
+    }
+
+    // endregion
+
     private fun realtimeManager() = FirestoreSyncManager(
         appContext = ApplicationProvider.getApplicationContext<Context>(),
         userDao = db.userDao(),
