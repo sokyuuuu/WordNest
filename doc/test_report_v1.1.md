@@ -1,4 +1,22 @@
-# WordNest — Báo cáo kiểm thử v1.1 (Gói B – Khang: `001-room-decks`)
+# WordNest — Báo cáo kiểm thử v1.1
+
+## Kết quả tích hợp trên main
+
+Đối chiếu ngày **01/12/2026** với `main` tại commit `e6713b0`, sau khi [PR #16](https://github.com/sokyuuuu/WordNest/pull/16) được merge. Bản debug của PR này đã build thành công và đạt **217/217 test Android**. Bộ test máy chủ đạt **8/8** với Firestore Emulator và FCM giả lập. Bảng dưới đây dùng kết quả kiểm thử đã ghi nhận và đối chiếu mã nguồn tại commit trên.
+
+| Người phụ trách | Mục | Kết quả và phần còn lại |
+|---|---|---|
+| Khoa | FB1–FB2 · Firebase và đăng nhập | Firebase, Google Sign-In, chế độ khách và đăng xuất đã tích hợp. Facebook đã thử đăng nhập thành công trên máy ảo. Chưa có đủ minh chứng Google Sign-In bằng tài khoản thật trên cả máy ảo và Redmi 9C. |
+| Khoa | FB3 · Đồng bộ Firestore | Đã có đồng bộ, xử lý xung đột, xóa mềm và trạng thái đồng bộ. Test tích hợp bao phủ khôi phục trên cơ sở dữ liệu sạch và đồng bộ lại sau khi có mạng. Còn kiểm thử với Firebase thật bằng cùng tài khoản trên hai thiết bị, đối chiếu Tổ, từ và tiến độ chim, rồi thử chỉnh sửa khi mất mạng và bật mạng lại. |
+| Khoa | FB4 · Crashlytics và Analytics | Đạt trên máy ảo và Firebase Console. DebugView nhận `hoc_xong_buoi` và `tao_to`. Log của buổi Flashcard ghi `so_tu=1`, `so_dung=1`, `so_sai=0`. Crashlytics hiển thị `WordNest Crashlytics test (debug)` sau khi tạo lỗi thử và mở lại app. |
+| Khoa | FB5 · Nhắc học | Thông báo nhắc cục bộ đã xuất hiện trên máy ảo. Nhóm giữ gói Spark và giá trị mặc định `cloud_reminders_enabled=false`. Hàm tùy chọn `sendStudyReminders` chưa triển khai trên Firebase thật. |
+| Khoa | FB6 · Remote Config | Đạt trên Firebase thật. Máy ảo nhận lời động viên mới, đổi mốc ấp từ 7 xuống 3 ngày và ẩn nút AI. Các giá trị đã được khôi phục sau khi thử. |
+| Khang | RD1, DK1–DK7, NOI1 và F19 | Room, các luồng quản lý Tổ/từ, tìm kiếm, Trang chủ, Điền từ và TTS đã có mã và test. App cài sạch hiện mở trống vì tắt nạp dữ liệu mẫu. Còn kiểm tra lưu dữ liệu sau khi mở lại hoặc cài đè và nghe phát âm trên Redmi 9C. |
+| Ngọc | AI1–AI3 · Gemini và trợ lý học | Đã có chat, sinh ví dụ có chỗ trống và test parser. Ví dụ tạo từ màn Điền từ chỉ giữ trong phiên màn hình. Còn lưu ví dụ vào Room, xử lý ẩn AI và chú thích trong Cài đặt khi thiếu key, thử 10 từ với Gemini thật và kiểm tra chat khi mất mạng hoặc hết lượt. |
+| Ngọc | ST1 · Thống kê nâng cao | Room đã có truy vấn và test cho độ chính xác, hoạt động gần đây và từ cần ôn lại. Màn Thống kê hiện mới hiển thị số lượng theo trạng thái chim. Còn nối ba mục vào giao diện, thêm Học lại và kiểm tra sau một phiên Trắc nghiệm và một phiên Điền từ. |
+| Ngọc | F20 · Lặp lại ngắt quãng | Mục tùy chọn. Đã có dữ liệu ngày ôn, còn luồng ưu tiên từ sai hoặc chưa thuộc trong phiên học. |
+
+## Kết quả gốc của Gói B
 
 **Ngày lập báo cáo:** 25/11/2026 · **Người phụ trách:** Nguyễn Hoàng Khang (Gói B)
 **Nền mã nguồn:** `main` (`582ad20`) + toàn bộ thay đổi cục bộ gói `001-room-decks` (RD1, F01–F07, NOI1/F14, F19)
@@ -41,15 +59,15 @@
 
 ## 3. Bảng kiểm thử thiết bị thật & máy ảo (Quickstart A–D)
 
-> **Hướng dẫn chạy nhanh cho Khang trước khi chốt nhánh PR:**
-> 1. Nếu máy từng cài APK nhánh cũ (schema v2 cũ): `adb uninstall com.wordnest`
-> 2. Cài bản debug mới: `.\gradlew.bat installDebug`
-> 3. Thực hiện lần lượt 4 luồng dưới đây ở cả **Chế độ Sáng** và **Chế độ Tối**, lưu ảnh chụp màn hình vào PR.
+> **Hướng dẫn kiểm thử Gói B:**
+> 1. Dùng thiết bị thử hoặc hồ sơ Android riêng cho ca cài sạch. Giữ bản đã có dữ liệu để thử ca nâng cấp A4.
+> 2. Cài bản debug cần kiểm thử: `.\gradlew.bat installDebug`
+> 3. Thực hiện lần lượt bốn luồng dưới đây ở cả **Chế độ Sáng** và **Chế độ Tối**, rồi lưu ảnh minh chứng.
 
 ### 3.1. Luồng A – Dữ liệu thật & bền vững (RD1)
 | Mã | Kịch bản | Kiểm chứng tự động | Kết quả Redmi 9C | Ghi chú |
 |---|---|---|---|---|
-| A1 | Cài sạch lần đầu, mở app → Trang chủ & Thống kê hiện dữ liệu mẫu (5 Tổ / 44 từ, 8 từ gốc đầu phiên) | ✅ `SampleDataSeederTest`, `HomeViewModelTest` | ⏳ Chờ chạy tay | Gỡ APK cũ trước khi cài lần đầu |
+| A1 | Kiểm tra dữ liệu khi cài sạch | ✅ `SampleDataSeederTest`, `HomeViewModelTest` | ⏳ Chờ chạy tay trên Redmi 9C | Bộ nạp mẫu có 5 Tổ và 44 từ. `main` tắt gọi bộ nạp nên kỳ vọng hiện tại là bắt đầu với danh sách trống. |
 | A2 | Học 1 buổi Flashcard, đánh dấu vài từ "Đã thuộc" | ✅ `StudyViewModelTest` | ⏳ Chờ chạy tay | — |
 | A3 | Vuốt tắt hẳn app (Recent Apps) → mở lại → trạng thái chim giữ nguyên | ✅ `StudyViewModelTest` (mở lại VM trên cùng DB) | ⏳ Chờ chạy tay | — |
 | A4 | Cài đè `adb install -r app-debug.apk` → dữ liệu Tổ/từ vừa học còn nguyên | ✅ `MigrationTest` (không destructive) | ⏳ Chờ chạy tay | — |
@@ -58,12 +76,12 @@
 ### 3.2. Luồng B – Trang chủ thật & Điền từ có ví dụ (NOI1 / F14)
 | Mã | Kịch bản | Kiểm chứng tự động | Kết quả Redmi 9C | Ghi chú |
 |---|---|---|---|---|
-| B1 | Xoá hết 5 Tổ mẫu → Trang chủ hiện lời mời tạo Tổ, không tự nạp lại mẫu | ✅ `SampleDataSeederTest`, `HomeViewModelTest` | ⏳ Chờ chạy tay | — |
+| B1 | Cài sạch hoặc dùng hồ sơ thử trống → Trang chủ hiện lời mời tạo Tổ | ✅ `HomeViewModelTest` | ⏳ Chờ chạy tay | Dữ liệu mẫu chỉ có ở bản bật bộ nạp. |
 | B2 | Tạo 3 Tổ mới → Trang chủ hiện đúng 2 Tổ mới nhất kèm số từ | ✅ `HomeViewModelTest` | ⏳ Chờ chạy tay | — |
 | B3 | Bấm `"Xem tất cả"` ở Trang chủ → chuyển sang tab Các Tủ | ✅ Đã nối `onSeeAllDecks` trong `WordNestApp.kt` | ⏳ Chờ chạy tay | — |
 | B4 | Làm Điền từ gặp từ có câu ví dụ khớp → hiện thẻ `"Câu ví dụ"` có `___` | ✅ `ExampleHoleTest`, `StudyViewModelTest` | ⏳ Chờ chạy tay | — |
 | B5 | Gặp từ không có câu ví dụ (`pen`, `clock`) → giao diện giữ nguyên như v1.0 | ✅ `StudyViewModelTest` | ⏳ Chờ chạy tay | — |
-| B6 | Sau khi AI2 (Ngọc) lưu câu ví dụ qua `updateExample` → Điền từ hiện `___` ngay, không gọi lại AI | ✅ `StudyViewModelTest`, `CrossPackageIntegrationTest` | ⏳ Chờ ghép nhánh AI2 của Ngọc | Tầng dữ liệu & UI nhận ví dụ của Khang đã sẵn sàng |
+| B6 | Sinh ví dụ bằng AI → Điền từ hiện `___`, mở lại vẫn dùng ví dụ đã lưu | ✅ Test luồng dữ liệu qua `updateExample` | ⏳ Chờ nối thao tác AI với Room | AI đã hiển thị ví dụ trong màn Điền từ. Còn kiểm thử lưu và tải lại trên app. |
 
 ### 3.3. Luồng C – Quản lý Tổ, Từ & Tìm kiếm (F01–F07)
 | Mã | Kịch bản | Kiểm chứng tự động | Kết quả Redmi 9C | Ghi chú |
@@ -95,8 +113,8 @@
 ## 4. Trạng thái test chéo với các gói khác (`T067`)
 
 1. **Với Khoa (Gói A – FB3 Đồng bộ Firestore):**
-   - Hợp đồng tại [`specs/001-room-decks/contracts/room-firestore-contract.md`](../specs/001-room-decks/contracts/room-firestore-contract.md) đã được cài đặt đầy đủ ở tầng Room v3 (`updated_at` ISO-8601 UTC trên mọi thao tác ghi, `deleted = 0/1`, `status` chữ thường `egg|chick|bird`, `last_reviewed_at`, `getByIdIncludingDeleted` cho đồng bộ LWW).
-   - Tự động kiểm chứng qua `MigrationTest` và `CrossPackageIntegrationTest`. Chờ ghép nhánh `FB3` của Khoa để chạy test đồng bộ hai chiều thực tế.
+   - Tầng Room đã có `updated_at` ISO-8601 UTC, `deleted = 0/1`, trạng thái `egg|chick|bird`, `last_reviewed_at` và `getByIdIncludingDeleted` để đồng bộ theo bản sửa mới hơn.
+   - Đã tích hợp FB3 trên `main`. Có `FirestoreSyncManagerTest` và `FirestoreSyncIntegrationTest`. Còn thử khôi phục trên thiết bị khác và đồng bộ lại sau khi mất mạng với Firebase thật.
 2. **Với Ngọc (Gói C – ST1 Thống kê lịch sử & AI2 Sinh câu ví dụ):**
-   - Hợp đồng tại [`specs/001-room-decks/contracts/study-history-contract.md`](../specs/001-room-decks/contracts/study-history-contract.md) và [`example-hole.md`](../specs/001-room-decks/contracts/example-hole.md) đã hoạt động hoàn chỉnh (`StudyHistoryRoomRepository.observeAccuracy` / `observeRecentActivity` / `observeWordsToReview`, `WordRepository.updateExample`, `StudyViewModel.currentTypeExample`).
-   - Tự động kiểm chứng qua `StudyHistoryRoomRepositoryTest`, `StudyViewModelTest` và `CrossPackageIntegrationTest`. Chờ ghép nhánh `ST1`/`AI2` của Ngọc để kiểm trực quan kịch bản B6 và màn Thống kê mở rộng.
+   - Tầng dữ liệu có `StudyHistoryRoomRepository.observeAccuracy`, `observeRecentActivity`, `observeWordsToReview` và `WordRepository.updateExample`. Màn Điền từ đọc ví dụ qua `StudyViewModel.currentTypeExample`.
+   - Tự động kiểm chứng tầng dữ liệu qua `StudyHistoryRoomRepositoryTest`, `StudyViewModelTest` và `CrossPackageIntegrationTest`. Chat và sinh ví dụ đã merge trong [PR #5](https://github.com/sokyuuuu/WordNest/pull/5). Còn nối ví dụ AI với thao tác lưu vào Room cho B6 và nối dữ liệu ST1 vào màn Thống kê.

@@ -23,3 +23,7 @@
 | F19 | Tiện ích | Phát âm từ tiếng Anh (Text-to-Speech ở flashcard và trắc nghiệm) | Thấp |
 | F20 | Nâng cao | Lặp lại ngắt quãng: từ khó xuất hiện lại sớm hơn | Thấp |
 | F21 | Nâng cao | Đăng nhập và đồng bộ Firebase | Thấp |
+| F22 | AI | Trợ lý Gemini giải thích từ vựng và sinh câu ví dụ điền từ có `___` để lưu và dùng lại | Cao |
+| F23 | Theo dõi | Thống kê nâng cao gồm độ chính xác, hoạt động gần đây và danh sách từ cần ôn có nút Học lại | Cao |
+
+Xem tình trạng triển khai và kiểm thử F22–F23 trong [báo cáo v1.1](test_report_v1.1.md).
