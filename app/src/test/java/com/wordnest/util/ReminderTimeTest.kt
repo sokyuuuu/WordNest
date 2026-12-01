@@ -5,10 +5,30 @@ import org.junit.Test
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
 
 class ReminderTimeTest {
 
     private val reminder = LocalTime.of(20, 0)
+
+    @Test
+    fun cloudAndFallbackShareDateAcrossMidnight() {
+        val zone = ZoneId.of("Asia/Ho_Chi_Minh")
+        val now = ZonedDateTime.of(2026, 12, 2, 0, 4, 0, 0, zone)
+        val time = LocalTime.of(23, 58)
+        assertEquals(now.toLocalDate().minusDays(1), mostRecentReminderDate(now, time))
+        assertEquals(mostRecentReminderDate(now, time), mostRecentReminderDate(now, time, 6))
+    }
+
+    @Test
+    fun zonedReminderKeepsLocalTimeWhenOffsetChanges() {
+        val zone = ZoneId.of("America/New_York")
+        val now = ZonedDateTime.of(2026, 3, 7, 21, 0, 0, 0, zone)
+        val next = nextZonedReminder(now, reminder)
+        assertEquals(reminder, next.toLocalTime())
+        assertEquals(Duration.ofHours(22), Duration.between(now, next))
+    }
 
     @Test
     fun beforeReminder_sameDay() {

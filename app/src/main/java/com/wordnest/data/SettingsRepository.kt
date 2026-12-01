@@ -32,9 +32,10 @@ class SettingsRepository(
     /** Ghi tuần tự để hai thao tác liên tiếp không ghi đè lẫn nhau. */
     private val writeMutex = Mutex()
 
-    val settings: Flow<AppSettings> = currentUserId.flatMapLatest { userId ->
+    val settings: Flow<AppSettings> = currentUserId.flatMapLatest(::settingsForUser)
+
+    internal fun settingsForUser(userId: String): Flow<AppSettings> =
         settingDao.observeByUserId(userId).map { it?.toAppSettings() ?: AppSettings() }
-    }
 
     suspend fun setReminderEnabled(enabled: Boolean) = update { it.copy(reminderEnable = enabled) }
 

@@ -1,3 +1,15 @@
 {
-  "indexes": []
+  "indexes": [],
+  "fieldOverrides": [
+    {
+      "collectionGroup": "reminderDevices",
+      "fieldPath": "nextReminderAt",
+      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }]
+    },
+    {
+      "collectionGroup": "reminderDevices",
+      "fieldPath": "token",
+      "indexes": []
+    }
+  ]
 }

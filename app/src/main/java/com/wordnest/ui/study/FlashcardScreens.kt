@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wordnest.data.remote.GeminiRepository
+import com.wordnest.ui.LocalWordNestConfig
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnGhostButton
 import com.wordnest.ui.components.WnHeader
@@ -232,7 +233,8 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
-        Row(
+        val aiEnabled = LocalWordNestConfig.current.aiEnabled
+        if (aiEnabled) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
@@ -248,7 +250,7 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
             }
         }
 
-        if (showAiDialog) {
+        if (aiEnabled && showAiDialog) {
             key(index, word.term, word.meaning) {
                 FlashcardAiDialog(
                     word = word.term,

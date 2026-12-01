@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.wordnest.ui.LocalWordNestConfig
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnPrimaryButton
 import com.wordnest.ui.components.WnStatCard
@@ -48,6 +49,7 @@ fun HomeScreen(
     onCreateDeck: () -> Unit = {},
     userName: String? = null, // null = chưa đăng nhập
 ) {
+    val config = LocalWordNestConfig.current
     val eggDay by viewModel.eggDay.collectAsStateWithLifecycle()
     val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
     val flockCounts by viewModel.flockCounts.collectAsStateWithLifecycle()
@@ -69,7 +71,7 @@ fun HomeScreen(
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Text(
-                text = "Hôm nay học gì nào?",
+                text = config.encouragement,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -83,10 +85,10 @@ fun HomeScreen(
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = WordStatus.EGG.emoji)
+            Text(text = if (eggDay >= config.eggGoalDays) WordStatus.CHICK.emoji else WordStatus.EGG.emoji)
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "$eggDay ngày ấp",
+                text = "$eggDay/${config.eggGoalDays} ngày ấp",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSecondaryContainer,
             )
