@@ -1,10 +1,15 @@
 package com.wordnest.data.auth
 
 import android.content.Context
+import com.facebook.FacebookSdk
+import com.facebook.login.LoginManager
 import com.google.android.gms.tasks.Task
+import com.google.firebase.auth.AuthCredential
+import com.google.firebase.auth.FacebookAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.wordnest.BuildConfig
 import com.wordnest.data.analytics.AnalyticsLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -45,18 +50,30 @@ class AuthRepository(context: Context) {
      * Đăng nhập Firebase bằng idToken từ Google Sign-In (Credential Manager).
      * Trả về FirebaseUser khi thành công; ném ngoại lệ khi thất bại (caller hiển thị lỗi).
      */
-    suspend fun signInWithGoogleIdToken(idToken: String): FirebaseUser {
-        val credential = GoogleAuthProvider.getCredential(idToken, null)
+    suspend fun signInWithGoogleIdToken(idToken: String): FirebaseUser =
+        signIn(GoogleAuthProvider.getCredential(idToken, null))
+
+    suspend fun signInWithFacebookAccessToken(accessToken: String): FirebaseUser =
+        signIn(FacebookAuthProvider.getCredential(accessToken))
+
+    private suspend fun signIn(credential: AuthCredential): FirebaseUser {
         val result = auth.signInWithCredential(credential).await()
         val user = result.user
             ?: throw IllegalStateException("Đăng nhập thất bại: không nhận được tài khoản.")
-        AnalyticsLogger.signIn()
+        AnalyticsLogger.signIn(credential.provider)
         return user
     }
 
     /** Đăng xuất khỏi thiết bị (chế độ khách không cần thao tác gì thêm). */
     fun signOut() {
         auth.signOut()
+        clearFacebookSession()
+    }
+
+    internal fun clearFacebookSession() {
+        if (BuildConfig.FACEBOOK_LOGIN_ENABLED && FacebookSdk.isInitialized()) {
+            LoginManager.getInstance().logOut()
+        }
     }
 
     companion object {

@@ -3,6 +3,8 @@ package com.wordnest.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.wordnest.data.sync.FirestoreSyncManager
 import com.wordnest.di.appContainer
@@ -10,6 +12,7 @@ import android.util.Log
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,16 +77,34 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pendingFirebaseUser: FirebaseUser? = null
 
-    /** Đăng nhập bằng idToken Google (được LoginScreen lấy qua Credential Manager). */
-    fun signInWithGoogleIdToken(idToken: String) {
-        if (_loginState.value == LoginUiState.Loading) return
+    fun beginSignIn(): Boolean {
+        if (_loginState.value == LoginUiState.Loading) return false
+        _loginState.value = LoginUiState.Loading
+        return true
+    }
+
+    fun signInWithGoogleIdToken(idToken: String) =
+        completeSignIn { repository.signInWithGoogleIdToken(idToken) }
+
+    fun signInWithFacebookAccessToken(accessToken: String) = completeSignIn(
+        onFailure = repository::clearFacebookSession,
+    ) {
+        repository.signInWithFacebookAccessToken(accessToken)
+    }
+
+    private fun completeSignIn(
+        onFailure: () -> Unit = {},
+        authenticate: suspend () -> FirebaseUser,
+    ) {
         _loginState.value = LoginUiState.Loading
         viewModelScope.launch {
+            var firebaseUser: FirebaseUser? = null
             try {
-                val firebaseUser = repository.signInWithGoogleIdToken(idToken)
-                syncManager.ensureAccount(firebaseUser.uid)
-                pendingFirebaseUser = firebaseUser
-                
+                val account = authenticate()
+                firebaseUser = account
+                syncManager.ensureAccount(account.uid)
+                pendingFirebaseUser = account
+
                 // Kiểm tra xem có dữ liệu Khách để hỏi migration không
                 val guestDeckCount = db.deckDao().countByUser(Constants.DEFAULT_USER_ID)
                 if (guestDeckCount > 0) {
@@ -92,17 +113,34 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     // Không có dữ liệu khách -> Đồng bộ Cloud cho tài khoản này ngay.
                     // Kéo trước rồi đẩy sau để giữ đúng Last-Write-Wins.
                     syncManager.runInBackground {
-                        syncManager.syncWithCloud(firebaseUser.uid)
+                        syncManager.syncWithCloud(account.uid)
                     }
                 }
                 _loginState.value = LoginUiState.Idle
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e(TAG, "signInWithGoogleIdToken thất bại", e)
+                if (firebaseUser != null) repository.signOut() else onFailure()
+                val code = (e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName
+                Log.w(TAG, "Đăng nhập thất bại ($code)")
                 _loginState.value = LoginUiState.Error(
-                    message = e.message ?: "Đăng nhập thất bại. Vui lòng thử lại.",
+                    if (e is FirebaseAuthUserCollisionException) {
+                        "Email này đã có tài khoản. Hãy đăng nhập bằng phương thức bạn đã dùng trước đây."
+                    } else {
+                        "Đăng nhập thất bại. Vui lòng thử lại."
+                    },
                 )
             }
         }
+    }
+
+    fun onFacebookLoginCancelled() {
+        _loginState.value = LoginUiState.Idle
+    }
+
+    fun onFacebookLoginFailed() {
+        repository.clearFacebookSession()
+        _loginState.value = LoginUiState.Error("Không đăng nhập được với Facebook. Vui lòng thử lại.")
     }
 
     /** Người dùng chọn: CÓ, hãy đưa dữ liệu Khách vào tài khoản này. */
@@ -167,7 +205,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     /** Credential trả về không phải Google ID token: báo lỗi cho người dùng kiểm tra. */
     fun onCredentialInvalid() {
         Log.e(TAG, "Credential trả về không phải Google ID token")
-        _loginState.value = LoginUiState.Error("Chỉ hỗ trợ đăng nhập bằng tài khoản Google.")
+        _loginState.value = LoginUiState.Error("Không xác thực được tài khoản Google. Vui lòng thử lại.")
     }
 
     companion object {

@@ -27,6 +27,10 @@ val escapedGeminiApiKey = geminiApiKey
     .replace("\\", "\\\\")
     .replace("\"", "\\\"")
 
+val facebookAppId = localProperties.getProperty("FACEBOOK_APP_ID", "").trim()
+val facebookClientToken = localProperties.getProperty("FACEBOOK_CLIENT_TOKEN", "").trim()
+val facebookLoginEnabled = facebookAppId.matches(Regex("[0-9]+")) && facebookClientToken.isNotEmpty()
+
 android {
     namespace = "com.wordnest"
     compileSdk = 37
@@ -43,6 +47,12 @@ android {
             "GEMINI_API_KEY",
             "\"$escapedGeminiApiKey\""
         )
+        buildConfigField("boolean", "FACEBOOK_LOGIN_ENABLED", facebookLoginEnabled.toString())
+        resValue("bool", "facebook_login_enabled", facebookLoginEnabled.toString())
+        resValue("string", "facebook_app_id", if (facebookLoginEnabled) facebookAppId else "")
+        resValue("string", "facebook_client_token", if (facebookLoginEnabled) facebookClientToken else "")
+        resValue("string", "fb_login_protocol_scheme", if (facebookLoginEnabled) "fb$facebookAppId" else "fb-disabled")
+
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -75,6 +85,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
 
     testOptions {
@@ -114,6 +125,7 @@ dependencies {
     // Firebase Auth & Firestore (FB2) — đăng nhập Google & đồng bộ, BoM 34.19.0
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
+    implementation(libs.facebook.login)
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.analytics)
     implementation(libs.firebase.crashlytics)

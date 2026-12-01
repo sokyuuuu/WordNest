@@ -337,10 +337,11 @@ class FirestoreSyncManager(
         // FirebaseAuth có thể chưa sẵn sàng (test/Robolectric): vẫn tạo User với email dự phòng.
         val account = runCatching { FirebaseAuth.getInstance().currentUser }.getOrNull()
             ?.takeIf { it.uid == userId }
+        val email = account?.email?.takeIf { userDao.getByEmail(it) == null }
         userDao.insertIfAbsent(
             User(
                 userId = userId,
-                email = account?.email ?: "$userId@wordnest.local",
+                email = email ?: "$userId@wordnest.local",
                 displayName = account?.displayName,
                 createAt = Instant.now().toString(),
             )
