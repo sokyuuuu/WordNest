@@ -6,6 +6,7 @@ import com.wordnest.WordNestApplication
 import com.wordnest.data.StudyHistoryRepository
 import com.wordnest.data.SettingsRepository
 import com.wordnest.data.auth.AuthRepository
+import com.wordnest.data.config.AppConfigRepository
 import com.wordnest.data.sync.FirestoreSyncManager
 import com.wordnest.data.dictionary.DictionaryRepository
 import com.wordnest.data.dictionary.OnlineDictionaryRepository
@@ -27,6 +28,8 @@ import com.wordnest.util.Speaker
  */
 class AppContainer(context: Context) {
     private val appContext: Context = context.applicationContext
+
+    val appConfig = AppConfigRepository()
 
     val database: AppDatabase by lazy { AppDatabase.getInstance(appContext) }
 

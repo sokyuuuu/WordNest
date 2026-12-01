@@ -127,6 +127,8 @@ dependencies {
     implementation(libs.firebase.auth)
     implementation(libs.facebook.login)
     implementation(libs.firebase.firestore)
+    implementation(libs.firebase.messaging)
+    implementation(libs.firebase.config)
     implementation(libs.firebase.analytics)
     implementation(libs.firebase.crashlytics)
     implementation(libs.coil.compose)

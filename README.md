@@ -122,6 +122,37 @@ APK debug nằm tại `app/build/outputs/apk/debug/`.
 
 [Meta cho Android](https://developers.facebook.com/docs/facebook-login/android/) · [Firebase Auth với Facebook](https://firebase.google.com/docs/auth/android/facebook-login)
 
+### FB5 · Nhắc học qua Cloud Messaging
+
+WordNest đồng bộ giờ nhắc theo tài khoản. Khi bật nhắc học, thiết bị đã đăng nhập đăng ký mã FCM cùng giờ địa phương và múi giờ. Lịch máy chủ kiểm tra các lượt đến hạn mỗi 5 phút. WorkManager hỗ trợ khách và nhắc dự phòng trên thiết bị, sau khoảng 6 phút khi bật nhắc qua Cloud. Ứng dụng kiểm tra tài khoản, cài đặt và ngày nhắc trước khi hiện thông báo, đồng thời tránh lặp thông báo từ hai nguồn.
+
+Để bật gửi thật cho dự án kiểm thử:
+
+1. Cài dependencies bằng `npm --prefix functions ci`. Chạy `npm --prefix functions test` để kiểm tra tính lịch. Để kiểm tra cả giao dịch và quyền Firestore với dữ liệu giả, chạy `firebase emulators:exec --only firestore --project demo-wordnest-fb5 "npm --prefix functions test"` từ gốc dự án.
+2. Đảm bảo dự án đích đủ điều kiện triển khai Cloud Functions theo lịch, rồi triển khai quy tắc, chỉ mục và hàm nhắc học. Dùng dự án Firebase kiểm thử trước khi bật cho người dùng WordNest.
+
+   ```sh
+   firebase deploy --only firestore:rules,firestore:indexes,functions:sendStudyReminders --project <project-id>
+   ```
+
+3. Khi chỉ mục đã sẵn sàng, đặt `cloud_reminders_enabled` thành `true` trong Remote Config. Đăng nhập trên Android có Google Play services, bật quyền thông báo và đặt giờ nhắc vài phút tới. Kiểm tra đăng ký trong Firestore tại `reminderRegistrations/{uid}/reminderDevices/{installationId}` và kết quả gửi trong log Cloud Functions. Thử lại ở chế độ khách hoặc tắt mạng để kiểm tra nhắc dự phòng.
+4. Kiểm tra rằng mỗi thiết bị chỉ hiện một thông báo cho cùng ngày học. Khi tắt nhắc học, thông báo tới muộn sẽ bị ứng dụng bỏ qua.
+
+Triển khai hàm theo lịch trên Firebase yêu cầu gói Blaze. Mặc định `cloud_reminders_enabled` là `false` để nhắc học theo lịch cục bộ trong khi chờ triển khai. [Cloud Functions theo lịch](https://firebase.google.com/docs/functions/schedule-functions) · [Gói Firebase](https://firebase.google.com/docs/projects/billing/firebase-pricing-plans)
+
+### FB6 · Remote Config
+
+Trong **Firebase Console → DevOps & Engagement → Remote Config**, thêm các tham số dưới đây rồi bấm **Publish changes**. WordNest dùng mặc định khi mở lần đầu hoặc khi chưa tải được cấu hình. Giá trị đã kích hoạt được giữ để dùng khi ngoại tuyến.
+
+| Tham số | Loại | Mặc định | Tác dụng |
+| --- | --- | --- | --- |
+| `study_assistant_enabled` | Boolean | `true` | Bật trợ lí trên Trang chủ, hỗ trợ AI trong Flashcard và nút tạo ví dụ ở Điền từ. |
+| `egg_goal_days` | Number | `7` | Mốc ngày ấp trên Trang chủ. Chấp nhận số nguyên từ 1 đến 365. |
+| `home_encouragement` | String | `Hôm nay học gì nào?` | Câu khuyến khích dưới lời chào, tối đa 140 ký tự. |
+| `cloud_reminders_enabled` | Boolean | `false` | Cho phép thiết bị đã đăng nhập đăng ký nhắc học bằng FCM. |
+
+Để thử FB6, đặt `study_assistant_enabled=false`, đổi mốc và câu khuyến khích, rồi kiểm tra Trang chủ, Flashcard và Điền từ. App nhận cấu hình khi mở và lắng nghe cập nhật trong lúc chạy. [Remote Config cho Android](https://firebase.google.com/docs/remote-config/android/get-started)
+
 ### Kiểm thử Firebase
 
 - Chạy unit test bằng `./gradlew compileDebugKotlin testDebugUnitTest`. Với Android Emulator, khởi động Firestore Emulator trên cổng 8080 bằng lệnh bên dưới, rồi chạy `./gradlew connectedDebugAndroidTest`. Bộ test dùng hai Room DB độc lập và dự án emulator `demo-wordnest`.

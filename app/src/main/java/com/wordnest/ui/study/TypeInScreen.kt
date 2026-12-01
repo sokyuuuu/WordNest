@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wordnest.ui.LocalWordNestConfig
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnHeader
 import com.wordnest.ui.components.WnPrimaryButton
@@ -48,6 +49,7 @@ import com.wordnest.viewmodel.StudyViewModel
  */
 @Composable
 fun TypeInScreen(viewModel: StudyViewModel) {
+    val aiEnabled = LocalWordNestConfig.current.aiEnabled
     val index by viewModel.typeIndex.collectAsStateWithLifecycle()
     val typedCorrect by viewModel.typedCorrect.collectAsStateWithLifecycle()
     val exampleWithHole by viewModel.currentTypeExample.collectAsStateWithLifecycle()
@@ -138,7 +140,7 @@ fun TypeInScreen(viewModel: StudyViewModel) {
 
         // Từ chưa có câu ví dụ trong dữ liệu: AI tạo câu điền từ theo yêu cầu
         if (exampleWithHole == null) {
-            aiExample?.let { example ->
+            aiExample?.takeIf { aiEnabled }?.let { example ->
                 WnCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -173,7 +175,7 @@ fun TypeInScreen(viewModel: StudyViewModel) {
                 }
             }
 
-            if (typedCorrect == null && aiExample == null) {
+            if (aiEnabled && typedCorrect == null && aiExample == null) {
                 OutlinedButton(
                     onClick = {
                         aiLoading = true

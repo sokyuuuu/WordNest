@@ -4,6 +4,7 @@ import android.app.Application
 import android.util.Log
 import com.wordnest.data.analytics.AnalyticsLogger
 import com.wordnest.di.AppContainer
+import com.wordnest.reminder.observeStudyReminders
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -24,6 +25,8 @@ class WordNestApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
         AnalyticsLogger.init(this)
+        applicationScope.launch { container.appConfig.observeUpdates(this@WordNestApplication) }
+        applicationScope.launch { observeStudyReminders(this@WordNestApplication, container) }
         // Tắt seeder dữ liệu mẫu để app bắt đầu trống hoàn toàn
         // applicationScope.launch {
         //     container.seeder.seedIfEmpty()

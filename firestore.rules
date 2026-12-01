@@ -7,6 +7,35 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
 
+    match /reminderRegistrations/{uid}/reminderDevices/{deviceId} {
+      function ownsRegistration() {
+        return request.auth != null && request.auth.uid == uid;
+      }
+
+      allow read, delete: if ownsRegistration();
+      allow create, update: if ownsRegistration()
+        && request.resource.data.keys().hasAll(
+          ['token', 'timeZone', 'hour', 'minute', 'nextReminderAt', 'registeredAt'])
+        && request.resource.data.keys().hasOnly(
+          ['token', 'timeZone', 'hour', 'minute', 'nextReminderAt', 'registeredAt'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() >= 20
+        && request.resource.data.token.size() <= 4096
+        && request.resource.data.timeZone is string
+        && request.resource.data.timeZone.size() >= 1
+        && request.resource.data.timeZone.size() <= 64
+        && request.resource.data.hour is int
+        && request.resource.data.hour >= 0
+        && request.resource.data.hour < 24
+        && request.resource.data.minute is int
+        && request.resource.data.minute >= 0
+        && request.resource.data.minute < 60
+        && request.resource.data.nextReminderAt is int
+        && request.resource.data.nextReminderAt > 0
+        && request.resource.data.registeredAt is int
+        && request.resource.data.registeredAt > 0;
+    }
+
     // Mọi đường dẫn khác bị từ chối.
     match /{document=**} {
       allow read, write: if false;

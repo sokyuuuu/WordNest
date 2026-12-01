@@ -78,6 +78,7 @@ private fun wordEditRoute(deckId: String, wordId: String): String = "deck/$deckI
 
 @Composable
 fun WordNestApp() {
+    val aiEnabled = LocalWordNestConfig.current.aiEnabled
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -90,11 +91,14 @@ fun WordNestApp() {
     )
     val authViewModel: com.wordnest.viewmodel.AuthViewModel = viewModel()
     val user by authViewModel.user.collectAsStateWithLifecycle()
+    androidx.compose.runtime.LaunchedEffect(aiEnabled, currentDestination?.route) {
+        if (!aiEnabled && currentDestination?.route == AI_ROUTE) navController.popBackStack()
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
-            if (currentDestination?.route == TopLevelRoute.Home.route) {
+            if (aiEnabled && currentDestination?.route == TopLevelRoute.Home.route) {
                 FloatingActionButton(
                     onClick = {
                         navController.navigate(AI_ROUTE) {
@@ -276,9 +280,9 @@ fun WordNestApp() {
                 )
             }
             composable(AI_ROUTE) {
-                GeminiChatScreen(
-                    onBack = { navController.popBackStack() },
-                )
+                if (aiEnabled) {
+                    GeminiChatScreen(onBack = { navController.popBackStack() })
+                }
             }
             composable(TopLevelRoute.Statistics.route) {
                 // Thống kê dùng dữ liệu đàn từ hiện tại (F16); tạo ViewModel riêng

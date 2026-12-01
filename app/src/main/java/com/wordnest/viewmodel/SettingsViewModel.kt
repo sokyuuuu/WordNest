@@ -5,7 +5,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wordnest.data.AppSettings
 import com.wordnest.di.appContainer
-import com.wordnest.reminder.ReminderScheduler
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -22,15 +21,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setReminderEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.setReminderEnabled(enabled)
-            val current = settings.value.copy(reminderEnabled = enabled)
-            applyReminder(current)
         }
     }
 
     fun setReminderTime(time: LocalTime) {
         viewModelScope.launch {
             repository.setReminderTime(time)
-            applyReminder(settings.value.copy(reminderTime = time))
         }
     }
 
@@ -38,12 +34,4 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repository.setDarkMode(enabled) }
     }
 
-    private fun applyReminder(current: AppSettings) {
-        val context = getApplication<Application>()
-        if (current.reminderEnabled) {
-            ReminderScheduler.schedule(context, current.reminderTime)
-        } else {
-            ReminderScheduler.cancel(context)
-        }
-    }
 }
