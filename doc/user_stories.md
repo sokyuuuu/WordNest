@@ -23,3 +23,5 @@
 | US19 | Là người học, tôi muốn nghe phát âm của từ để đọc đúng. | Có nút loa ở flashcard và trắc nghiệm; chạm vào đọc to từ tiếng Anh; báo "Chưa cài dữ liệu phát âm" nếu thiếu giọng đọc | F19 |
 | US20 | Là người học, tôi muốn từ khó xuất hiện lại sớm hơn để nhớ lâu. | Từ làm sai hoặc chưa thuộc được xếp ôn lại sớm hơn từ dễ | F20 |
 | US21 | Là người học, tôi muốn đăng nhập để không mất dữ liệu khi đổi điện thoại. | Đăng nhập được bằng tài khoản; dữ liệu khôi phục trên thiết bị mới | F21 |
+| US22 | Là người học, tôi muốn hỏi trợ lý về từ vựng và tạo câu ví dụ để luyện từ trong ngữ cảnh. | Trợ lý hiển thị lịch sử chat trong phiên và báo lỗi rõ ràng khi mất mạng hoặc hết lượt. Từ chưa có ví dụ có thể tạo một câu chứa `___`, lưu vào Room để dùng lại. App vẫn học được khi AI không khả dụng. | F22 |
+| US23 | Là người học, tôi muốn xem mình thường sai ở đâu để chọn đúng từ cần ôn. | Màn Thống kê hiển thị tỉ lệ câu đúng của Trắc nghiệm và Điền từ, hoạt động mới nhất và danh sách từ làm sai gần đây. Nút Học lại mở phiên Flashcard cho các từ cần ôn. | F23 |
