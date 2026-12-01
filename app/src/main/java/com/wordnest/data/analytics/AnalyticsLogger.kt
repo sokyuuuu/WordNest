@@ -18,7 +18,7 @@ internal object AnalyticsLogger {
             .getOrNull()
     }
 
-    fun signIn() = log("dang_nhap")
+    fun signIn(provider: String) = log("dang_nhap") { putString("phuong_thuc", provider) }
 
     fun deckCreated() = log("tao_to")
 

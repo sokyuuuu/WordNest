@@ -107,6 +107,21 @@ APK debug nằm tại `app/build/outputs/apk/debug/`.
 
 [Tài liệu Firebase Android](https://firebase.google.com/docs/android/setup) · [Đăng nhập Google](https://firebase.google.com/docs/auth/android/google-signin)
 
+### Đăng nhập Facebook
+
+1. Trong Meta for Developers, tạo ứng dụng có Facebook Login. Thêm nền tảng Android với package `com.wordnest`, activity `com.wordnest.MainActivity` và key hash của khóa ký APK.
+2. Trong Firebase Console → Authentication → Sign-in method, bật Facebook bằng App ID và App Secret của ứng dụng Meta. Chép URI chuyển hướng OAuth do Firebase hiển thị vào danh sách **Valid OAuth Redirect URIs** của Facebook Login. App Secret chỉ dùng trong Firebase Console.
+3. Thêm App ID và Client Token vào `local.properties` rồi build lại APK.
+
+   ```properties
+   FACEBOOK_APP_ID=<App ID>
+   FACEBOOK_CLIENT_TOKEN=<Client Token>
+   ```
+
+4. Nếu ứng dụng Meta đang ở chế độ phát triển, kiểm thử bằng tài khoản được cấp vai trò trên ứng dụng Meta. Trong WordNest, mở **Cài đặt → Đăng nhập → Đăng nhập với Facebook**. Sau khi đăng nhập, kiểm tra mục **Tài khoản**, đăng xuất, rồi thử hủy luồng đăng nhập. Nút Facebook xuất hiện khi cả hai giá trị cấu hình hợp lệ. Với tài khoản hiện có, dùng phương thức đăng nhập ban đầu để truy cập dữ liệu đã đồng bộ.
+
+[Meta cho Android](https://developers.facebook.com/docs/facebook-login/android/) · [Firebase Auth với Facebook](https://firebase.google.com/docs/auth/android/facebook-login)
+
 ### Kiểm thử Firebase
 
 - Chạy unit test bằng `./gradlew compileDebugKotlin testDebugUnitTest`. Với Android Emulator, khởi động Firestore Emulator trên cổng 8080 bằng lệnh bên dưới, rồi chạy `./gradlew connectedDebugAndroidTest`. Bộ test dùng hai Room DB độc lập và dự án emulator `demo-wordnest`.

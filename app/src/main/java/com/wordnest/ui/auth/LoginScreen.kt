@@ -34,12 +34,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.wordnest.BuildConfig
 import com.wordnest.data.auth.AuthRepository
 import com.wordnest.ui.components.WnGhostButton
 import com.wordnest.ui.components.WnHeader
 import com.wordnest.ui.components.WnPrimaryButton
 import com.wordnest.viewmodel.AuthViewModel
 import com.wordnest.viewmodel.LoginUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -70,7 +72,7 @@ fun LoginScreen(
     // Đăng nhập thành công → CHỈ navigate khi KHÔNG có migration prompt.
     // Nếu có prompt, chờ user chọn xong (confirm/decline) thì ViewModel sẽ tự set user và navigate.
     LaunchedEffect(user, showMigrationPrompt, loginState) {
-        if (user != null && !showMigrationPrompt && loginState != LoginUiState.Loading) onExit()
+        if (user != null && !showMigrationPrompt && loginState == LoginUiState.Idle) onExit()
     }
 
     // Hộp thoại giống Duolingo: mời người dùng thêm tài khoản Google vào máy.
@@ -105,7 +107,7 @@ fun LoginScreen(
         )
     }
 
-    // Hộp thoại hỏi gộp dữ liệu khách vào tài khoản Google.
+    // Hộp thoại hỏi gộp dữ liệu khách vào tài khoản vừa đăng nhập.
     if (showMigrationPrompt) {
         AlertDialog(
             onDismissRequest = viewModel::declineMigration,
@@ -117,7 +119,7 @@ fun LoginScreen(
             text = {
                 Text(
                     "Bạn đã tạo một số bộ thẻ khi chưa đăng nhập. Bạn có muốn đưa chúng vào " +
-                        "tài khoản Google này để dùng trên nhiều thiết bị không?"
+                        "tài khoản này để dùng trên nhiều thiết bị không?"
                 )
             },
             confirmButton = {
@@ -142,11 +144,12 @@ fun LoginScreen(
     // Gọi hộp thoại chọn tài khoản Google; idToken trả về đưa cho ViewModel đổi thành
     // phiên Firebase. Người dùng hủy hộp thoại thì trở về trạng thái bình thường.
     fun startGoogleSignIn() {
-        if (loginState == LoginUiState.Loading) return
+        val clientId = webClientId ?: return
+        if (!viewModel.beginSignIn()) return
         scope.launch {
             try {
                 val googleIdOption = GetGoogleIdOption.Builder()
-                    .setServerClientId(webClientId!!)
+                    .setServerClientId(clientId)
                     // false = hiện mọi tài khoản Google trên máy + cho phép "Thêm tài khoản khác"
                     .setFilterByAuthorizedAccounts(false)
                     .setAutoSelectEnabled(false)
@@ -165,6 +168,10 @@ fun LoginScreen(
                 }
             } catch (e: GetCredentialException) {
                 viewModel.onCredentialCancelledOrFailed(e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                viewModel.onCredentialInvalid()
             }
         }
     }
@@ -195,7 +202,7 @@ fun LoginScreen(
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = "Đăng nhập bằng Google để dùng WordNest với tài khoản của bạn.",
+                text = "Đăng nhập để đồng bộ từ vựng và tiến độ học trên nhiều thiết bị.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -210,7 +217,7 @@ fun LoginScreen(
 
         Spacer(Modifier.height(8.dp))
 
-        if (user == null) {
+        if (user == null || loginState == LoginUiState.Loading) {
             when (val state = loginState) {
                 is LoginUiState.Error -> Text(
                     text = "😢 ${state.message}",
@@ -218,11 +225,15 @@ fun LoginScreen(
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
                 )
-                else -> {}
+                LoginUiState.Loading -> Text(
+                    text = "Đang đăng nhập...",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                LoginUiState.Idle -> Unit
             }
 
             WnPrimaryButton(
-                text = if (loginState == LoginUiState.Loading) "Đang đăng nhập..." else "Đăng nhập với Google",
+                text = "Đăng nhập với Google",
                 onClick = ::startGoogleSignIn,
                 enabled = googleReady && loginState != LoginUiState.Loading,
             )
@@ -234,9 +245,16 @@ fun LoginScreen(
                     textAlign = TextAlign.Center,
                 )
             }
+            if (BuildConfig.FACEBOOK_LOGIN_ENABLED) {
+                FacebookSignInButton(
+                    enabled = loginState != LoginUiState.Loading,
+                    viewModel = viewModel,
+                )
+            }
             WnGhostButton(
                 text = "Tiếp tục không tài khoản",
                 onClick = onExit,
+                enabled = loginState != LoginUiState.Loading,
             )
         }
     }
