@@ -122,6 +122,16 @@ APK debug nằm tại `app/build/outputs/apk/debug/`.
 
 [Meta cho Android](https://developers.facebook.com/docs/facebook-login/android/) · [Firebase Auth với Facebook](https://firebase.google.com/docs/auth/android/facebook-login)
 
+### WordNest AI cho APK chia sẻ
+
+WordNest dùng Firebase AI Logic với Gemini Developer API. Người cài APK dùng cấu hình Firebase đã có trong bản build. Key Gemini được quản lý trong dự án Firebase.
+
+1. Trong Firebase Console, mở **AI Services → AI Logic**, chọn **Gemini Developer API** và hoàn tất kích hoạt. Nếu API key Android có danh sách API được phép, thêm **Firebase AI Logic API** (service `firebasevertexai.googleapis.com`) vào danh sách đó.
+2. Trong **App Check → Apps**, đăng ký Play Integrity cho `com.wordnest` với SHA-256 của chứng chỉ ký APK. Với APK chỉ phát hành bên ngoài Google Play, áp dụng cấu hình **Exclusively outside Google Play** trong tài liệu App Check. Kiểm tra bằng đúng APK sẽ gửi cho người thử.
+3. Phát hành bản thử qua Firebase App Distribution. Dùng liên kết lời mời của ứng dụng làm đích mã QR để người thử đăng nhập và tải APK.
+
+[Thiết lập Firebase AI Logic](https://firebase.google.com/docs/ai-logic/get-started) · [Play Integrity cho APK cài ngoài Google Play](https://firebase.google.com/docs/app-check/android/play-integrity-provider) · [Liên kết lời mời App Distribution](https://firebase.google.com/docs/app-distribution/create-invite-links)
+
 ### FB5 · Nhắc học qua Cloud Messaging
 
 WordNest đồng bộ giờ nhắc theo tài khoản. Khi bật nhắc học, thiết bị đã đăng nhập đăng ký mã FCM cùng giờ địa phương và múi giờ. Lịch máy chủ kiểm tra các lượt đến hạn mỗi 5 phút. WorkManager hỗ trợ khách và nhắc dự phòng trên thiết bị, sau khoảng 6 phút khi bật nhắc qua Cloud. Ứng dụng kiểm tra tài khoản, cài đặt và ngày nhắc trước khi hiện thông báo, đồng thời tránh lặp thông báo từ hai nguồn.

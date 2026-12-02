@@ -2,6 +2,9 @@ package com.wordnest
 
 import android.app.Application
 import android.util.Log
+import com.google.firebase.FirebaseApp
+import com.google.firebase.appcheck.FirebaseAppCheck
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.wordnest.data.analytics.AnalyticsLogger
 import com.wordnest.di.AppContainer
 import com.wordnest.reminder.observeStudyReminders
@@ -23,6 +26,11 @@ class WordNestApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (FirebaseApp.getApps(this).isNotEmpty()) {
+            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                PlayIntegrityAppCheckProviderFactory.getInstance(),
+            )
+        }
         container = AppContainer(this)
         AnalyticsLogger.init(this)
         applicationScope.launch { container.appConfig.observeUpdates(this@WordNestApplication) }
