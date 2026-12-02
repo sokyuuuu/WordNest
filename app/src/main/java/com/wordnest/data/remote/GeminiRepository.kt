@@ -1,174 +1,70 @@
-
 package com.wordnest.data.remote
 
-import com.wordnest.BuildConfig
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.APINotConfiguredException
+import com.google.firebase.ai.type.GenerativeBackend
+import com.google.firebase.ai.type.InvalidAPIKeyException
+import com.google.firebase.ai.type.PermissionMissingException
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ServiceDisabledException
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
 import com.wordnest.data.analytics.AnalyticsLogger
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
 import kotlinx.coroutines.CancellationException
+
 class GeminiRepository {
+    private val model by lazy {
+        Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            systemInstruction = content {
+                text(
+                    """
+                    Bạn là WordNest AI, trợ lý học tiếng Anh.
+                    Giải thích từ vựng và ngữ pháp, dịch nghĩa, sửa lỗi và tạo bài luyện tập.
+                    Trả lời ngắn gọn, thân thiện bằng tiếng Việt hoặc tiếng Anh theo yêu cầu.
+                    Khi giải thích một từ, nêu nghĩa, loại từ và một câu ví dụ.
+                    """.trimIndent(),
+                )
+            },
+            generationConfig = generationConfig {
+                maxOutputTokens = 2048
+            },
+        )
+    }
 
-    private val apiKey = BuildConfig.GEMINI_API_KEY
-
-    private val model = "gemini-3.5-flash"
     suspend fun sendMessage(message: String): String = requestMessage(message)
 
-    private suspend fun requestMessage(message: String, isExampleRequest: Boolean = false): String =
-        withContext(Dispatchers.IO) {
+    private suspend fun generateText(message: String): String =
+        model.generateContent(message).text.orEmpty()
 
-            if (apiKey.isBlank()) {
-                return@withContext "Chưa cấu hình Gemini API Key."
-            }
-
-            val endpoint =
-                "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
-
-            var connection: HttpURLConnection? = null
-
-            try {
-                connection = URL(endpoint)
-                    .openConnection() as HttpURLConnection
-
-                connection.requestMethod = "POST"
-                connection.connectTimeout = 30000
-                connection.readTimeout = 60000
-                connection.doOutput = true
-
-                connection.setRequestProperty(
-                    "Content-Type",
-                    "application/json"
-                )
-
-                connection.setRequestProperty(
-                    "x-goog-api-key",
-                    apiKey
-                )
-
-                val instruction = """
-                    Bạn là WordNest AI, trợ lý học tiếng Anh.
-
-                    Nhiệm vụ:
-                    - Giải thích từ vựng tiếng Anh.
-                    - Dịch nghĩa sang tiếng Việt.
-                    - Giải thích ngữ pháp.
-                    - Tạo câu ví dụ tiếng Anh.
-                    - Tạo bài tập điền từ với chỗ trống ___.
-                    - Sửa lỗi chính tả và ngữ pháp.
-
-                    Hãy trả lời thân thiện, dễ hiểu,
-                    phù hợp với người học tiếng Anh.
-                    Khi giải thích từ vựng, hãy cung cấp
-                    nghĩa, loại từ và câu ví dụ.
-                """.trimIndent()
-
-                val requestBody = JSONObject().apply {
-
-                    put(
-                        "system_instruction",
-                        JSONObject().put(
-                            "parts",
-                            JSONArray().put(
-                                JSONObject().put(
-                                    "text",
-                                    instruction
-                                )
-                            )
-                        )
-                    )
-
-                    put(
-                        "contents",
-                        JSONArray().put(
-                            JSONObject().apply {
-                                put("role", "user")
-                                put(
-                                    "parts",
-                                    JSONArray().put(
-                                        JSONObject().put(
-                                            "text",
-                                            message
-                                        )
-                                    )
-                                )
-                            }
-                        )
-                    )
-
-                    put(
-                        "generationConfig",
-                        JSONObject().apply {
-                            put("temperature", 0.7)
-                            put("maxOutputTokens", 2048)
-                        }
-                    )
-                }
-
-                connection.outputStream.use { stream ->
-                    stream.write(
-                        requestBody.toString()
-                            .toByteArray(Charsets.UTF_8)
-                    )
-                }
-
-                val responseCode = connection.responseCode
-
-                if (responseCode in 200..299) {
-
-                    val response = connection.inputStream
-                        .bufferedReader(Charsets.UTF_8)
-                        .use { it.readText() }
-
-                    val json = JSONObject(response)
-
-                    val parts = json
-                        .optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-
-                    val answer = buildString {
-                        if (parts != null) {
-                            for (i in 0 until parts.length()) {
-                                val part = parts.optJSONObject(i)
-
-                                if (part?.optBoolean("thought") != true) {
-                                    append(
-                                        part?.optString("text").orEmpty()
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (isExampleRequest && answer.isNotBlank()) AnalyticsLogger.aiExampleGenerated()
-                    answer.ifBlank {
-                        "AI chưa tạo được câu trả lời. Bạn thử lại nhé!"
-                    }
-
-                } else {
-
-                    when (responseCode) {
-                        400 -> "Yêu cầu không hợp lệ. Kiểm tra cấu hình Gemini."
-                        401, 403 -> "API Key không hợp lệ hoặc không có quyền truy cập."
-                        404 -> "Không tìm thấy mô hình Gemini."
-                        429 -> "Đã vượt giới hạn sử dụng Gemini. Vui lòng thử lại sau."
-                        500, 503 -> "Máy chủ Gemini đang gặp sự cố."
-                        else -> "Gemini API gặp lỗi HTTP $responseCode."
-                    }
-                }
-
-            } catch (e: CancellationException) {
-            throw e
-            } catch (e: Exception) {
-                "Không thể kết nối Gemini. Vui lòng kiểm tra Internet và thử lại."
-            } finally {
-                connection?.disconnect()
-            }
+    private suspend fun requestMessage(message: String, isExampleRequest: Boolean = false): String {
+        return try {
+            val answer = generateText(message)
+            if (isExampleRequest && answer.isNotBlank()) AnalyticsLogger.aiExampleGenerated()
+            answer.ifBlank { "AI chưa tạo được câu trả lời. Bạn thử lại nhé!" }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: QuotaExceededException) {
+            "Đã vượt giới hạn sử dụng Gemini. Vui lòng thử lại sau."
+        } catch (_: RequestTimeoutException) {
+            "Gemini phản hồi quá lâu. Vui lòng thử lại."
+        } catch (_: APINotConfiguredException) {
+            "WordNest chưa được cấu hình Firebase AI."
+        } catch (_: ServiceDisabledException) {
+            "Dịch vụ Gemini của WordNest chưa được bật."
+        } catch (_: PermissionMissingException) {
+            "Thiết bị hoặc bản cài đặt này chưa được phép dùng WordNest AI."
+        } catch (_: InvalidAPIKeyException) {
+            "Cấu hình Firebase AI của WordNest chưa hợp lệ."
+        } catch (_: ServerException) {
+            "Máy chủ Gemini đang gặp sự cố. Vui lòng thử lại sau."
+        } catch (_: Exception) {
+            "Không thể kết nối Gemini. Vui lòng kiểm tra Internet và thử lại."
         }
+    }
 
     suspend fun generateExample(word: String): String {
         return requestMessage(
@@ -191,7 +87,7 @@ class GeminiRepository {
         meaning: String
     ): ClozeExample? {
 
-        if (apiKey.isBlank() || word.isBlank()) {
+        if (word.isBlank()) {
             return null
         }
 
@@ -226,7 +122,13 @@ class GeminiRepository {
                 "$prompt\nHãy kiểm tra kỹ định dạng JSON."
             }
 
-            val response = sendMessage(request)
+            val response = try {
+                generateText(request)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                return null
+            }
 
             val result = ClozeExampleParser.parse(
                 raw = response,
@@ -238,18 +140,6 @@ class GeminiRepository {
                 return result
             }
 
-            // Không retry khi gặp lỗi kết nối hoặc quota
-            if (
-                response.startsWith("Không thể kết nối") ||
-                response.startsWith("Đã vượt giới hạn") ||
-                response.startsWith("API Key không hợp lệ") ||
-                response.startsWith("Không tìm thấy mô hình") ||
-                response.startsWith("Máy chủ Gemini") ||
-                response.startsWith("Gemini API gặp lỗi") ||
-                response.startsWith("Yêu cầu không hợp lệ")
-            ) {
-                return null
-            }
         }
 
         return null

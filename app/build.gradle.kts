@@ -19,14 +19,6 @@ val localProperties = Properties().apply {
     }
 }
 
-val geminiApiKey = localProperties
-    .getProperty("GEMINI_API_KEY", "")
-    .trim()
-
-val escapedGeminiApiKey = geminiApiKey
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
-
 val facebookAppId = localProperties.getProperty("FACEBOOK_APP_ID", "").trim()
 val facebookClientToken = localProperties.getProperty("FACEBOOK_CLIENT_TOKEN", "").trim()
 val facebookLoginEnabled = facebookAppId.matches(Regex("[0-9]+")) && facebookClientToken.isNotEmpty()
@@ -42,11 +34,6 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        buildConfigField(
-            "String",
-            "GEMINI_API_KEY",
-            "\"$escapedGeminiApiKey\""
-        )
         buildConfigField("boolean", "FACEBOOK_LOGIN_ENABLED", facebookLoginEnabled.toString())
         resValue("bool", "facebook_login_enabled", facebookLoginEnabled.toString())
         resValue("string", "facebook_app_id", if (facebookLoginEnabled) facebookAppId else "")
@@ -57,18 +44,9 @@ android {
     }
 
     buildTypes {
-        debug {
-            // Su dung API Key tu defaultConfig
-        }
-
         release {
             isMinifyEnabled = false
 
-            buildConfigField(
-                "String",
-                "GEMINI_API_KEY",
-                "\"\""
-            )
 
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -125,6 +103,8 @@ dependencies {
     // Firebase Auth & Firestore (FB2) — đăng nhập Google & đồng bộ, BoM 34.19.0
     implementation(platform(libs.firebase.bom))
     implementation(libs.firebase.auth)
+    implementation(libs.firebase.ai)
+    implementation(libs.firebase.appcheck.playintegrity)
     implementation(libs.facebook.login)
     implementation(libs.firebase.firestore)
     implementation(libs.firebase.messaging)
