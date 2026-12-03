@@ -87,6 +87,22 @@ class StudyProgressionTest {
     }
 
     @Test
+    fun demoteIfIdle_waitsAnotherIntervalAfterDemotion() {
+        val lastStudied = today.minusDays(10)
+        val daysAfterDemotion = listOf(0L, 1L, 6L)
+        for (days in daysAfterDemotion) {
+            assertEquals(
+                WordStatus.CHICK,
+                StudyProgression.demoteIfIdle(WordStatus.CHICK, lastStudied, today.plusDays(days), today),
+            )
+        }
+        assertEquals(
+            WordStatus.EGG,
+            StudyProgression.demoteIfIdle(WordStatus.CHICK, lastStudied, today.plusDays(7), today),
+        )
+    }
+
+    @Test
     fun demoteIfIdle_chick_becomesEgg() {
         val result = StudyProgression.demoteIfIdle(
             WordStatus.CHICK,

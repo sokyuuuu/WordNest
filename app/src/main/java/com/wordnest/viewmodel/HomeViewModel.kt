@@ -43,11 +43,6 @@ class HomeViewModel internal constructor(
 
     private val wordsState: Flow<List<StudyWord>> = source.words()
 
-    /** Số từ còn cần học/ôn (mọi trạng thái trừ "Chim bay"). */
-    val dueCount: StateFlow<Int> = wordsState
-        .map { words -> words.count { it.status != WordStatus.BIRD } }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
-
     /** Đếm từng trạng thái của đàn từ (Trứng / Chim non / Chim bay). */
     val flockCounts: StateFlow<Map<WordStatus, Int>> = wordsState
         .map { words -> words.groupingBy { it.status }.eachCount() }
@@ -55,6 +50,11 @@ class HomeViewModel internal constructor(
 
     private val decksFlow: Flow<List<DeckWithStats>> =
         currentUserId.flatMapLatest { deckRepository.observeDecksWithStats(it) }
+
+    /** Tổng số từ đến hạn ôn theo cùng truy vấn với tab Các Tủ. */
+    val dueCount: StateFlow<Int> = decksFlow
+        .map { decks -> decks.sumOf { it.dueCount } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     /** Tối đa 2 Tổ mới nhất (theo create_at DESC) để hiển thị trên Trang chủ (NOI1). */
     val topDecks: StateFlow<List<DeckWithStats>> = decksFlow

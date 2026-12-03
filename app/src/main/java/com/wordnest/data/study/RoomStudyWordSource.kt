@@ -11,13 +11,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import java.time.LocalDate
 import java.time.ZoneId
 
 /**
  * Triển khai [StudyWordSource] nối trực tiếp vào Room (`WordDao`).
  * - Chỉ phát các từ chưa xoá mềm thuộc các Tổ chưa xoá mềm của tài khoản đang đăng nhập.
  * - Đổi tài khoản (đăng nhập/đăng xuất) thì danh sách từ tự đổi theo.
- * - Khi lưu tiến độ học, chỉ cập nhật `status`, `last_reviewed_at` (ISO-8601 UTC) và `updated_at`.
+ * - Khi tụt hạng do bỏ ôn, lưu ngày tụt hạng và giữ nguyên thời điểm ôn gần nhất.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomStudyWordSource(
@@ -44,6 +45,17 @@ class RoomStudyWordSource(
         )
     }
 
+    override suspend fun saveIdleDemotion(word: StudyWord, status: WordStatus, date: LocalDate): Boolean =
+        wordDao.updateIdleDemotion(
+            wordId = word.id,
+            previousStatus = word.status.storage,
+            previousDemotedOn = word.lastDemotedOn?.toString(),
+            previousUpdatedAt = word.updatedAt,
+            status = status.storage,
+            demotedOn = date.toString(),
+            updatedAt = nowProvider(),
+        ) > 0
+
     private fun Word.toStudyWord(): StudyWord = StudyWord(
         id = wordId,
         term = term,
@@ -54,5 +66,6 @@ class RoomStudyWordSource(
         example = example,
         deckId = deckId,
         updatedAt = updatedAt,
+        lastDemotedOn = DateTimeUtil.parseIsoToLocalDate(lastDemotedOn, zoneId),
     )
 }

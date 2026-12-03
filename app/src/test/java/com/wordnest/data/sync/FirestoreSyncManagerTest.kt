@@ -305,6 +305,33 @@ class FirestoreSyncManagerTest : BaseDbTest() {
     }
 
     @Test
+    fun `failed guest migration propagates error and rolls back deck transfer`() = runTest {
+        val oldUserId = uniqueTestUserId
+        val newUserId = "migration-failure-user"
+        db.deckDao().insert(Deck("guest-deck", oldUserId, "Tổ khách"))
+        db.settingDao().upsert(Setting(userId = oldUserId, darkMode = true))
+        db.openHelper.writableDatabase.execSQL(
+            """
+            CREATE TRIGGER reject_guest_setting_transfer BEFORE INSERT ON setting
+            WHEN NEW.user_id = '$newUserId'
+            BEGIN
+                SELECT RAISE(ABORT, 'forced migration failure');
+            END
+            """.trimIndent()
+        )
+
+        val failure = runCatching {
+            syncManager.migrateFromGuestToUserAccount(oldUserId, newUserId)
+        }.exceptionOrNull()
+
+        assertTrue(failure is android.database.sqlite.SQLiteConstraintException)
+        assertEquals(oldUserId, db.deckDao().getByIdIncludingDeleted("guest-deck")?.userId)
+        assertEquals(true, db.settingDao().getByUserId(oldUserId)?.darkMode)
+        assertNull(db.settingDao().getByUserId(newUserId))
+        assertNull(db.userDao().getById(newUserId))
+    }
+
+    @Test
     fun `migrateFromGuestToUserAccount moves decks`() = runTest {
         val guestId = "user_default"
         val newUserId = "new-user-123"

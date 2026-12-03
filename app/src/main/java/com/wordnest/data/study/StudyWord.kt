@@ -17,4 +17,5 @@ data class StudyWord(
     val example: String? = null,
     val deckId: String = "",
     val updatedAt: String = "",
+    val lastDemotedOn: LocalDate? = null,
 )

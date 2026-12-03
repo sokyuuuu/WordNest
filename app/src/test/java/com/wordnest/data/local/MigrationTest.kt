@@ -176,6 +176,41 @@ class MigrationTest {
     }
 
     @Test
+    fun migrate4To5_preservesWordAndAddsNullableDemotionDate() = runTest {
+        helper.createDatabase(TEST_DB, 4).apply {
+            execSQL(
+                """
+                INSERT INTO User (user_id, email, display_name, is_active, create_at)
+                VALUES ('u1', 'test@wordnest.app', 'Test', 1, '2026-04-20')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO Deck (deck_id, user_id, name_deck, create_at, icon, color)
+                VALUES ('d1', 'u1', 'Test', '2026-04-20', 'globe', 'yellow')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO Word (word_id, deck_id, term, meaning, status, correct_streak,
+                    wrong_count, interval_days, last_reviewed_at, create_at)
+                VALUES ('w1', 'd1', 'bird', 'chim', 'bird', 0, 0, 0, '2026-04-20T08:00:00Z', '2026-04-20')
+                """.trimIndent()
+            )
+            close()
+        }
+
+        helper.runMigrationsAndValidate(TEST_DB, 5, true, DbMigrations.MIGRATION_4_5).use { db ->
+            db.query("SELECT term, last_reviewed_at, last_demoted_on FROM Word WHERE word_id = 'w1'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("bird", it.getString(0))
+                assertEquals("2026-04-20T08:00:00Z", it.getString(1))
+                assertTrue(it.isNull(2))
+            }
+        }
+    }
+
+    @Test
     fun migrate3To4_addsSettingUpdatedAtWithDefaultAndKeepsValues() = runTest {
         // 1. Tạo DB v3 với một người dùng và cài đặt sẵn có (chưa có cột updated_at)
         helper.createDatabase(TEST_DB, 3).apply {
@@ -202,7 +237,7 @@ class MigrationTest {
             DbMigrations.MIGRATION_3_4
         ).close()
 
-        // 3. Mở lại DB bằng Room v4 và kiểm chứng dữ liệu cài đặt còn nguyên
+        // 3. Mở bằng phiên bản Room hiện tại và kiểm tra dữ liệu cài đặt còn nguyên
         val context = ApplicationProvider.getApplicationContext<Context>()
         val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
             .addMigrations(*DbMigrations.ALL_MIGRATIONS)

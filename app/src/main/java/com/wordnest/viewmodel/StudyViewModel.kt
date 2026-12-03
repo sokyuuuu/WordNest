@@ -443,19 +443,16 @@ class StudyViewModel internal constructor(
 
     // ================= Hỗ trợ =================
 
-    /** Cập nhật trạng thái các từ và lưu xuống Room (chỉ ghi khi thay đổi nếu [onlyIfChanged] = true). */
+    /** Cập nhật trạng thái các từ và lưu xuống Room. */
     private suspend fun applyStatusChange(
         ids: List<String>,
-        onlyIfChanged: Boolean = false,
         transform: (StudyWord) -> StudyWord,
     ) {
         val idSet = ids.toSet()
         val updated = _words.value.map { word ->
             if (word.id in idSet) {
                 val next = transform(word)
-                if (!onlyIfChanged || next != word) {
-                    source.save(next)
-                }
+                source.save(next)
                 next
             } else {
                 word
@@ -466,10 +463,15 @@ class StudyViewModel internal constructor(
 
     private suspend fun applyIdleDemotion() {
         val today = todayProvider()
-        applyStatusChange(_words.value.map { it.id }, onlyIfChanged = true) { word ->
-            word.copy(
-                status = StudyProgression.demoteIfIdle(word.status, word.lastReviewedAt, today),
+        _words.value = _words.value.map { word ->
+            val status = StudyProgression.demoteIfIdle(
+                word.status, word.lastReviewedAt, today, word.lastDemotedOn,
             )
+            if (status != word.status && source.saveIdleDemotion(word, status, today)) {
+                word.copy(status = status, lastDemotedOn = today)
+            } else {
+                word
+            }
         }
     }
 }

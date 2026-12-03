@@ -99,6 +99,7 @@ private class StaticStudyWordSource(
 ) : StudyWordSource {
     override fun words(): Flow<List<StudyWord>> = flowOf(items)
     override suspend fun save(word: StudyWord) = Unit
+    override suspend fun saveIdleDemotion(word: StudyWord, status: WordStatus, date: LocalDate) = false
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)

@@ -128,8 +128,9 @@ class CrossPackageIntegrationTest : BaseDbTest() {
         assertTrue(SampleDataSeeder(db).seedIfEmpty())
 
         val userId = Constants.DEFAULT_USER_ID
-        val deckRepo = DeckRepository(db.deckDao(), nextIsoNow, { "2026-11-25" })
-        val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { "2026-11-25" })
+        val seedDate = requireNotNull(db.wordDao().getById("w1")?.nextReviewAt)
+        val deckRepo = DeckRepository(db.deckDao(), nextIsoNow, { seedDate })
+        val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { seedDate })
         val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao())
         val wordSource = RoomStudyWordSource(db.wordDao(), MutableStateFlow(userId), nextIsoNow, ZoneOffset.UTC)
         val homeVm = HomeViewModel(
@@ -154,10 +155,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
             learnedAcrossDecks,
             (flock[WordStatus.CHICK] ?: 0) + (flock[WordStatus.BIRD] ?: 0)
         )
-        assertEquals(
-            (flock[WordStatus.EGG] ?: 0) + (flock[WordStatus.CHICK] ?: 0),
-            dueOnHome
-        )
+        assertEquals(allDecks.sumOf { it.dueCount }, dueOnHome)
 
         // Quickstart B6 (AI2 của Ngọc): w6 ("pen", CHICK) ban đầu example = null; lưu ví dụ không đổi status/lastReviewedAt
         val penBefore = db.wordDao().getById("w6")!!

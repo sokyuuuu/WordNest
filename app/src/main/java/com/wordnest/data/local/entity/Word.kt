@@ -73,5 +73,8 @@ data class Word(
     val updatedAt: String = createAt,
 
     @ColumnInfo(name = "deleted", defaultValue = "0")
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+
+    @ColumnInfo(name = "last_demoted_on")
+    val lastDemotedOn: String? = null,
 )

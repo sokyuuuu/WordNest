@@ -109,6 +109,8 @@ fun LoginScreen(
 
     // Hộp thoại hỏi gộp dữ liệu khách vào tài khoản vừa đăng nhập.
     if (showMigrationPrompt) {
+        val isMigrating = loginState == LoginUiState.Loading
+        val migrationError = (loginState as? LoginUiState.Error)?.message
         AlertDialog(
             onDismissRequest = viewModel::declineMigration,
             shape = RoundedCornerShape(20.dp),
@@ -118,24 +120,24 @@ fun LoginScreen(
             title = { Text("Đồng bộ dữ liệu hiện tại?") },
             text = {
                 Text(
-                    "Bạn đã tạo một số bộ thẻ khi chưa đăng nhập. Bạn có muốn đưa chúng vào " +
-                        "tài khoản này để dùng trên nhiều thiết bị không?"
+                    text = when {
+                        isMigrating -> "Đang gộp dữ liệu khách…"
+                        migrationError != null -> migrationError
+                        else -> "Bạn đã tạo một số bộ thẻ khi chưa đăng nhập. Bạn có muốn đưa " +
+                            "chúng vào tài khoản này để dùng trên nhiều thiết bị không?"
+                    },
+                    color = if (migrationError != null) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             },
             confirmButton = {
-                TextButton(onClick = viewModel::confirmMigration) {
-                    Text(
-                        text = "Có, gộp vào tài khoản",
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
+                TextButton(onClick = viewModel::confirmMigration, enabled = !isMigrating) {
+                    Text(if (migrationError != null) "Thử lại" else "Có, gộp vào tài khoản")
                 }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::declineMigration) {
-                    Text(
-                        text = "Không, để riêng",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                TextButton(onClick = viewModel::declineMigration, enabled = !isMigrating) {
+                    Text("Không, để riêng")
                 }
             },
         )
