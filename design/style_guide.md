@@ -158,3 +158,7 @@ Mỗi màn hình chỉ nên có **một** nút chính.
 - Logo và hình minh họa: `design/assets/`
 - Ảnh các màn hình: `design/ui_screens/`
 - Link file Figma: `design/link_figma.md`
+
+## 11. Quy chuẩn chuỗi
+
+Mọi chuỗi hiển thị cho người dùng trên Android và Web Admin phải tuân thủ bảng thuật ngữ chuẩn, bảng chuẩn bỏ dấu tiếng Việt kiểu mới (`xóa, hủy, khóa, tùy, tỷ lệ, hóa, hòa`) và các mẫu câu thông báo chuẩn tại [`ui_strings_standard.md`](./ui_strings_standard.md).

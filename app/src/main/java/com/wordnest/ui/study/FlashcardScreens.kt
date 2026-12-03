@@ -41,15 +41,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.wordnest.data.remote.GeminiRepository
+import com.wordnest.data.remote.AiChatRole
+import com.wordnest.data.study.StudyScope
+import com.wordnest.data.study.StudyUiPhase
 import com.wordnest.ui.LocalWordNestConfig
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnGhostButton
@@ -60,9 +62,8 @@ import com.wordnest.ui.components.WnResultBanner
 import com.wordnest.ui.components.WnStatCard
 import com.wordnest.ui.components.WnSuccessButton
 import com.wordnest.ui.components.WnTextLink
+import com.wordnest.viewmodel.FlashcardAiUiState
 import com.wordnest.viewmodel.StudyViewModel
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 /**
  * Thẻ flashcard (F08): mặt trước từ + phiên âm, chạm để lật mặt nghĩa (F09),
@@ -80,14 +81,30 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
         onDispose { viewModel.shutdownSpeaker() }
     }
 
+    val aiEnabled = LocalWordNestConfig.current.aiEnabled
+    LaunchedEffect(viewModel, aiEnabled) {
+        viewModel.setAiEnabled(aiEnabled)
+    }
+
     val words by viewModel.words.collectAsStateWithLifecycle()
     val index by viewModel.cardIndex.collectAsStateWithLifecycle()
     val isFlipped by viewModel.isFlipped.collectAsStateWithLifecycle()
+    val uiPhase by viewModel.uiPhase.collectAsStateWithLifecycle()
+    val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    val noticeMessage by viewModel.noticeMessage.collectAsStateWithLifecycle()
+    val studyContext by viewModel.studyContext.collectAsStateWithLifecycle()
+    val flashcardAiState by viewModel.flashcardAiState.collectAsStateWithLifecycle()
+    val contextSubtitle = studyContextSubtitle(studyContext)
+    val isSaving = uiPhase == StudyUiPhase.AnswerSaving
     val knownCount = viewModel.knownCount
     val sessionSize = viewModel.sessionSize
+    val isMixed = viewModel.isMixedSession
 
     val word = viewModel.currentCard
-    var showAiDialog by remember(index, word?.term, word?.meaning) { mutableStateOf(false) }
+    var showAiDialog by remember(index, word?.id, word?.term, word?.meaning) { mutableStateOf(false) }
+    LaunchedEffect(aiEnabled) {
+        if (!aiEnabled) showAiDialog = false
+    }
     if (word == null) {
         Column(
             modifier = Modifier
@@ -95,7 +112,7 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            WnHeader(title = "Flashcard", onBack = onExit)
+            WnHeader(title = "Flashcard", subtitle = contextSubtitle, onBack = onExit)
             if (words.isEmpty()) {
                 Text(
                     text = "Chưa có từ vựng nào để học. Hãy thêm từ vào Tổ trước nhé!",
@@ -116,6 +133,7 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
     ) {
         WnHeader(
             title = "Flashcard",
+            subtitle = contextSubtitle,
             onBack = onExit,
             trailing = { WnTextLink("Thống kê", onClick = viewModel::showStatistics) },
         )
@@ -130,7 +148,7 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "Thẻ ${index + 1}/$sessionSize",
+                    text = if (isMixed) "Câu ${index + 1}/$sessionSize" else "Thẻ ${index + 1}/$sessionSize",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -211,7 +229,7 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
             }
         }
 
-        // Đánh giá thẻ
+        // Đánh giá thẻ (khóa thao tác khi đang lưu để chống nhấn đúp — FR-006, FR-015)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -219,21 +237,70 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
             WnGhostButton(
                 text = "Chưa thuộc",
                 onClick = { viewModel.markCard(false) },
+                enabled = !isSaving,
                 modifier = Modifier.weight(1f),
             )
             WnSuccessButton(
                 text = "Đã thuộc",
                 onClick = { viewModel.markCard(true) },
+                enabled = !isSaving,
                 modifier = Modifier.weight(1f),
             )
         }
+        if (isSaving) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Đang lưu tiến độ...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        saveError?.let { err ->
+            WnCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    WnPrimaryButton(
+                        text = "Thử lại",
+                        onClick = viewModel::retryPendingAnswer,
+                        enabled = !isSaving,
+                    )
+                }
+            }
+        }
+        noticeMessage?.let { notice ->
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Text(
-            text = "Đã thuộc: $knownCount/$sessionSize",
+            text = if (isMixed) {
+                "Đã đúng: ${viewModel.committedCorrectCount}/$sessionSize"
+            } else {
+                "Đã thuộc: $knownCount/$sessionSize"
+            },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         )
-        val aiEnabled = LocalWordNestConfig.current.aiEnabled
         if (aiEnabled) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
@@ -251,11 +318,18 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
         }
 
         if (aiEnabled && showAiDialog) {
-            key(index, word.term, word.meaning) {
+            key(index, word.id, word.term, word.meaning) {
                 FlashcardAiDialog(
                     word = word.term,
-                    meaning = word.meaning,
-                    onDismiss = { showAiDialog = false },
+                    aiState = flashcardAiState,
+                    onAsk = viewModel::askFlashcardAi,
+                    onRetry = viewModel::retryFlashcardAi,
+                    onCancel = viewModel::cancelFlashcardAi,
+                    onResetConversation = viewModel::resetFlashcardAi,
+                    onDismiss = {
+                        viewModel.cancelFlashcardAi()
+                        showAiDialog = false
+                    },
                 )
             }
         }
@@ -265,54 +339,14 @@ fun FlashcardScreen(viewModel: StudyViewModel, onExit: () -> Unit) {
 @Composable
 private fun FlashcardAiDialog(
     word: String,
-    meaning: String,
+    aiState: FlashcardAiUiState,
+    onAsk: (String) -> Unit,
+    onRetry: () -> Unit,
+    onCancel: () -> Unit,
+    onResetConversation: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val repository = remember { GeminiRepository() }
-    val scope = rememberCoroutineScope()
-
-    var answer by remember { mutableStateOf("") }
-    var question by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
-
-    fun askAi(request: String) {
-        if (isLoading || request.isBlank()) return
-
-        isLoading = true
-        answer = ""
-
-        scope.launch {
-            try {
-                val prompt = """
-                    Bạn là trợ lý học từ vựng WordNest.
-
-                    Từ đang học: $word
-                    Nghĩa tiếng Việt: $meaning
-
-                    Yêu cầu của người học: $request
-
-                    Chỉ tập trung vào từ đang học.
-                    Trả lời ngắn gọn, dễ hiểu.
-                    Tối đa 100 từ.
-                    Không cần chào hỏi.
-                    Không sử dụng Markdown.
-                    Câu ví dụ tiếng Anh phải có
-                    bản dịch tiếng Việt.
-                """.trimIndent()
-
-                answer = repository.sendMessage(prompt)
-                    .replace("**", "")
-                    .replace("###", "")
-                    .replace("```", "")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                answer = "Không thể kết nối AI. Hãy thử lại."
-            } finally {
-                isLoading = false
-            }
-        }
-    }
+    var question by remember(word) { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -321,14 +355,28 @@ private fun FlashcardAiDialog(
         titleContentColor = MaterialTheme.colorScheme.onBackground,
         textContentColor = MaterialTheme.colorScheme.onBackground,
         title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text("WordNest AI")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("WordNest AI")
+                }
+                if (aiState.turns.isNotEmpty() && !aiState.isLoading) {
+                    TextButton(
+                        onClick = onResetConversation,
+                        modifier = Modifier.testTag("flashcard_ai_reset_button"),
+                    ) {
+                        Text("Hội thoại mới")
+                    }
+                }
             }
         },
         text = {
@@ -349,50 +397,102 @@ private fun FlashcardAiDialog(
                 Text(text = "Bạn cần mình hỗ trợ gì?", style = MaterialTheme.typography.bodyMedium)
 
                 OutlinedButton(
-                    onClick = { askAi("Tạo 2 câu ví dụ đơn giản.") },
-                    enabled = !isLoading,
+                    onClick = { onAsk("Tạo 2 câu ví dụ đơn giản.") },
+                    enabled = !aiState.isLoading,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Tạo câu ví dụ") }
 
                 OutlinedButton(
-                    onClick = { askAi("Giải thích cách sử dụng từ này.") },
-                    enabled = !isLoading,
+                    onClick = { onAsk("Giải thích cách sử dụng từ này.") },
+                    enabled = !aiState.isLoading,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Giải thích cách dùng") }
 
                 OutlinedButton(
-                    onClick = { askAi("Cho 3 từ vựng liên quan.") },
-                    enabled = !isLoading,
+                    onClick = { onAsk("Cho 3 từ vựng liên quan.") },
+                    enabled = !aiState.isLoading,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Từ vựng liên quan") }
 
-                if (isLoading) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("AI đang trả lời...")
-                    }
-                }
-
-                if (answer.isNotBlank()) {
+                aiState.turns.forEach { turn ->
+                    val isUserTurn = turn.role == AiChatRole.USER
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            containerColor = if (isUserTurn) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
                         ),
                     ) {
-                        Text(
-                            text = answer,
+                        Column(
                             modifier = Modifier.padding(12.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = if (isUserTurn) "Bạn" else "WordNest AI",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = turn.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+
+                if (aiState.isLoading) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("AI đang trả lời...")
+                        }
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier.testTag("flashcard_ai_cancel_button"),
+                        ) {
+                            Text("Hủy")
+                        }
+                    }
+                }
+
+                aiState.error?.let { aiError ->
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("flashcard_ai_error_card"),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = aiError.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                            if (aiState.canRetry) {
+                                OutlinedButton(
+                                    onClick = onRetry,
+                                    modifier = Modifier.testTag("flashcard_ai_retry_button"),
+                                ) {
+                                    Text("Thử lại")
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -411,10 +511,10 @@ private fun FlashcardAiDialog(
                         val request = question.trim()
                         if (request.isNotBlank()) {
                             question = ""
-                            askAi(request)
+                            onAsk(request)
                         }
                     },
-                    enabled = question.isNotBlank() && !isLoading,
+                    enabled = question.isNotBlank() && !aiState.isLoading,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Gửi câu hỏi") }
             }
@@ -433,6 +533,10 @@ private fun FlashcardAiDialog(
 @Composable
 fun FlashcardResultScreen(viewModel: StudyViewModel, onHome: () -> Unit = {}) {
     val result by viewModel.result.collectAsStateWithLifecycle()
+    val remaining by viewModel.remainingCounts.collectAsStateWithLifecycle()
+    val studyContext by viewModel.studyContext.collectAsStateWithLifecycle()
+    val contextSubtitle = studyContextSubtitle(studyContext)
+    val exitButtonLabel = studyExitLabel(studyContext.origin, isResultScreen = true)
 
     Column(
         modifier = Modifier
@@ -443,11 +547,44 @@ fun FlashcardResultScreen(viewModel: StudyViewModel, onHome: () -> Unit = {}) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         result?.let { r ->
-            WnHeader(title = "Kết quả buổi học")
+            val isAllScope = r.sessionScope == StudyScope.ALL
+            val hasMoreInScope = if (isAllScope) {
+                (remaining?.remainingAllCount ?: 0) > 0
+            } else {
+                (remaining?.dueCount ?: 0) > 0
+            }
+            val remainingSummary = when {
+                isAllScope && studyContext.isDeckScoped && hasMoreInScope ->
+                    "Còn ${remaining?.remainingAllCount ?: 0} từ trong Tổ chưa học ở lượt này."
+                isAllScope && studyContext.isDeckScoped ->
+                    "Bạn đã đi qua toàn bộ từ trong Tổ này!"
+                isAllScope && hasMoreInScope ->
+                    "Còn ${remaining?.remainingAllCount ?: 0} từ trong lượt ôn toàn bộ."
+                isAllScope ->
+                    "Bạn đã xem hết lượt ôn toàn bộ!"
+                hasMoreInScope ->
+                    "Còn ${remaining?.dueCount ?: 0} từ cần học hôm nay."
+                else ->
+                    "Bạn đã hoàn thành hết từ cần học hôm nay!"
+            }
+
+            WnHeader(
+                title = "Kết quả buổi học",
+                subtitle = contextSubtitle,
+                onBack = onHome,
+            )
 
             WnResultBanner(
-                title = "Hoàn thành buổi học!",
-                subtitle = "Bạn đã học ${r.totalCount} từ",
+                title = if (!hasMoreInScope) {
+                    when {
+                        isAllScope && studyContext.isDeckScoped -> "Hoàn thành lượt học Tổ!"
+                        isAllScope -> "Hoàn thành lượt ôn toàn bộ!"
+                        else -> "Hoàn thành mục tiêu hôm nay!"
+                    }
+                } else {
+                    "Hoàn thành phiên học!"
+                },
+                subtitle = "Flashcard • Bạn đã hoàn tất ${r.totalCount} từ • $remainingSummary",
             )
 
             WnProgressBar(
@@ -472,28 +609,55 @@ fun FlashcardResultScreen(viewModel: StudyViewModel, onHome: () -> Unit = {}) {
                 )
             }
 
-            // US10: nút học lại chỉ dạy các từ chưa thuộc, ẩn nếu không còn từ nào.
-            if (viewModel.hasUnknownWordsToReview) {
+            // Một nút chính duy nhất theo ngữ cảnh (FR-011, FR-012, T036):
+            // Còn từ trong phạm vi -> "Học tiếp phiên mới"; đã hết -> "Ôn thêm tự do".
+            if (hasMoreInScope) {
                 WnPrimaryButton(
-                    text = "Học lại ${r.wrongWords.size} từ chưa thuộc",
+                    text = "Học tiếp phiên mới",
+                    onClick = viewModel::continueSession,
+                )
+            } else {
+                WnPrimaryButton(
+                    text = if (studyContext.isDeckScoped) "Học lại Tổ này" else "Ôn thêm tự do",
+                    onClick = { viewModel.startFreeReview() },
+                )
+            }
+
+            // US10 + 007 T025: hành động làm lại từ chưa thuộc.
+            if (viewModel.hasUnknownWordsToReview) {
+                WnGhostButton(
+                    text = if (studyContext.isDeckScoped) {
+                        "Ôn lại ${r.wrongWords.size} từ chưa thuộc"
+                    } else {
+                        "Ôn tự do ${r.wrongWords.size} từ chưa thuộc"
+                    },
                     onClick = viewModel::reviewUnknown,
                 )
             }
 
+            val switchScope = if (!hasMoreInScope && !isAllScope) StudyScope.ALL else r.sessionScope
+            val switchSuffix = if (switchScope == StudyScope.ALL && !isAllScope) " (ôn tự do)" else ""
+
             if (viewModel.canStartQuiz) {
-                WnGhostButton(text = "Làm trắc nghiệm", onClick = viewModel::startQuiz)
-                WnGhostButton(text = "Điền từ", onClick = viewModel::startTypeIn)
+                WnGhostButton(
+                    text = "Làm trắc nghiệm$switchSuffix",
+                    onClick = { viewModel.startQuiz(scopeOverride = switchScope) },
+                )
             } else {
                 Text(
-                    text = "Tổ cần ít nhất 4 từ để làm trắc nghiệm và điền từ. Hãy thêm từ vào Tổ.",
+                    text = "Cần ít nhất 4 từ có nghĩa khác nhau để học Trắc nghiệm. Bạn vẫn có thể học Điền từ hoặc thêm từ vào Tổ.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            WnGhostButton(
+                text = "Điền từ$switchSuffix",
+                onClick = { viewModel.startTypeIn(scopeOverride = switchScope) },
+            )
 
             WnGhostButton(text = "Xem thống kê", onClick = viewModel::showStatistics)
             WnTextLink(
-                text = "Về trang chủ",
+                text = exitButtonLabel,
                 onClick = onHome,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )

@@ -1,13 +1,17 @@
 package com.wordnest.data
 
 import com.wordnest.data.local.dao.SettingDao
+import com.wordnest.data.local.AppDatabase
+import androidx.room.withTransaction
 import com.wordnest.data.local.entity.Setting
+import com.wordnest.data.auth.ReadySession
 import com.wordnest.util.DateTimeUtil
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.LocalTime
@@ -28,11 +32,15 @@ class SettingsRepository(
     private val settingDao: SettingDao,
     private val currentUserId: StateFlow<String>,
     private val nowProvider: () -> String = DateTimeUtil::nowIso,
+    private val activeSession: StateFlow<ReadySession?>? = null,
+    private val database: AppDatabase? = null,
 ) {
     /** Ghi tuần tự để hai thao tác liên tiếp không ghi đè lẫn nhau. */
     private val writeMutex = Mutex()
 
-    val settings: Flow<AppSettings> = currentUserId.flatMapLatest(::settingsForUser)
+    val settings: Flow<AppSettings> = activeSession?.flatMapLatest { session ->
+        if (session == null) flowOf(AppSettings()) else settingsForUser(session.uid)
+    } ?: currentUserId.flatMapLatest(::settingsForUser)
 
     internal fun settingsForUser(userId: String): Flow<AppSettings> =
         settingDao.observeByUserId(userId).map { it?.toAppSettings() ?: AppSettings() }
@@ -44,17 +52,35 @@ class SettingsRepository(
 
     suspend fun setDarkMode(enabled: Boolean) = update { it.copy(darkMode = enabled) }
 
-    private suspend fun update(transform: (Setting) -> Setting) = writeMutex.withLock {
+    private suspend fun update(transform: (Setting) -> Setting) {
+        // Capture before waiting for the mutex: queued actions still belong to their original session.
+        val lease = activeSession?.value
         val userId = currentUserId.value
-        val existing = settingDao.getByUserId(userId)
-        val base = existing ?: Setting(userId = userId)
-        settingDao.upsert(
-            transform(base).copy(
-                userId = userId,
-                updatedAt = nowProvider(),
-            )
-        )
+        if (activeSession != null && (lease == null || lease.uid != userId)) return
+        writeMutex.withLock {
+            fun requireLease() {
+                if (currentUserId.value != userId || (activeSession != null && activeSession.value != lease)) {
+                    throw SessionChanged()
+                }
+            }
+            val persist: suspend () -> Unit = {
+                requireLease()
+                val existing = settingDao.getByUserId(userId)
+                val base = existing ?: Setting(userId = userId)
+                val updated = transform(base).copy(userId = userId, updatedAt = nowProvider())
+                requireLease()
+                settingDao.upsert(updated)
+                requireLease()
+            }
+            try {
+                if (database == null) persist() else database.withTransaction { persist() }
+            } catch (_: SessionChanged) {
+                // A transaction still in flight rolls back; a committed A write is never retargeted to B.
+            }
+        }
     }
+
+    private class SessionChanged : RuntimeException()
 
     private fun Setting.toAppSettings() = AppSettings(
         reminderEnabled = reminderEnable,

@@ -231,4 +231,223 @@ class MigrationTest {
             roomDb.close()
         }
     }
+
+    @Test
+    fun migrate4To5_addsEaseFactorDefault25_andPreservesDecksWordsHistoryAndDeleted() = runTest {
+        helper.createDatabase(TEST_DB, 4).apply {
+            execSQL(
+                """
+                INSERT INTO `User` (`user_id`, `email`, `password_hash`, `display_name`, `is_active`, `create_at`, `last_login_at`)
+                VALUES ('u1', 'khang@wordnest.app', 'hash', 'Khang', 1, '2026-04-20T08:00:00Z', '2026-04-20T08:00:00Z')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `Deck` (`deck_id`, `user_id`, `name_deck`, `description`, `create_at`, `icon`, `color`, `updated_at`, `deleted`)
+                VALUES
+                    ('d1', 'u1', 'IELTS', 'Academic', '2026-04-20T08:00:00Z', 'globe', 'yellow', '2026-04-20T08:00:00Z', 0),
+                    ('d-del', 'u1', 'Đã xóa', NULL, '2026-04-20T08:00:00Z', 'book', 'mint', '2026-04-21T08:00:00Z', 1)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `Word` (
+                    `word_id`, `deck_id`, `term`, `meaning`, `phonetic`, `example`, `note`,
+                    `status`, `correct_streak`, `wrong_count`, `interval_days`,
+                    `next_review_at`, `last_reviewed_at`, `create_at`, `updated_at`, `deleted`
+                ) VALUES
+                    ('w1', 'd1', 'mitigate', 'giảm nhẹ', '/ˈmɪtɪɡeɪt/', 'Mitigate risk.', 'note-1', 'chick', 3, 1, 6, '2026-05-15', '2026-05-09T10:00:00Z', '2026-04-20T08:01:00Z', '2026-05-09T10:00:00Z', 0),
+                    ('w2-del', 'd1', 'obsolete', 'lỗi thời', NULL, NULL, NULL, 'bird', 5, 0, 30, '2026-06-01', '2026-05-02T10:00:00Z', '2026-04-20T08:02:00Z', '2026-05-03T10:00:00Z', 1)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `study_history` (`entry_id`, `word_id`, `result`, `mode`, `created_at`)
+                VALUES
+                    ('h1', 'w1', 'correct', 'flashcard', '2026-05-09T10:00:00Z'),
+                    ('h2', 'w2-del', 'wrong', 'quiz', '2026-05-02T10:00:00Z')
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val migratedSqlite = helper.runMigrationsAndValidate(
+            TEST_DB,
+            5,
+            true,
+            DbMigrations.MIGRATION_4_5,
+        )
+        migratedSqlite.query("PRAGMA foreign_key_check").use { cursor ->
+            assertEquals("PRAGMA foreign_key_check must return 0 violations", 0, cursor.count)
+        }
+        migratedSqlite.close()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
+            .addMigrations(*DbMigrations.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val w1 = roomDb.wordDao().getById("w1")
+            assertNotNull(w1)
+            assertEquals("mitigate", w1!!.term)
+            assertEquals("giảm nhẹ", w1.meaning)
+            assertEquals("note-1", w1.note)
+            assertEquals("chick", w1.status)
+            assertEquals(3, w1.correctStreak)
+            assertEquals(1, w1.wrongCount)
+            assertEquals(6, w1.intervalDays)
+            assertEquals("2026-05-15", w1.nextReviewAt)
+            assertEquals("2026-05-09T10:00:00Z", w1.lastReviewedAt)
+            assertEquals(2.5, w1.easeFactor, 0.0001)
+            assertFalse(w1.deleted)
+
+            val w2 = roomDb.wordDao().getByIdIncludingDeleted("w2-del")
+            assertNotNull(w2)
+            assertTrue(w2!!.deleted)
+            assertEquals(2.5, w2.easeFactor, 0.0001)
+            assertEquals("bird", w2.status)
+
+            val deletedDeck = roomDb.deckDao().getByIdIncludingDeleted("d-del")
+            assertNotNull(deletedDeck)
+            assertTrue(deletedDeck!!.deleted)
+
+            val history = roomDb.studyHistoryDao().getAllHistoryByUser("u1")
+            assertEquals(2, history.size)
+            assertEquals(setOf("h1", "h2"), history.map { it.entryId }.toSet())
+        } finally {
+            roomDb.close()
+        }
+    }
+
+    @Test
+    fun migrate3To5_chainPreservesAllDataForeignKeysAndDefaultEaseFactor() = runTest {
+        helper.createDatabase(TEST_DB, 3).apply {
+            execSQL(
+                """
+                INSERT INTO `User` (`user_id`, `email`, `password_hash`, `display_name`, `is_active`, `create_at`, `last_login_at`)
+                VALUES ('u1', 'khang@wordnest.app', 'hash', 'Khang', 1, '2026-04-20T08:00:00Z', '2026-04-20T08:00:00Z')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `setting` (`setting_id`, `user_id`, `reminder_enable`, `reminder_time`, `dark_mode`, `tts_enable`, `auto_suggest_enabled`)
+                VALUES ('s1', 'u1', 1, '20:00', 0, 1, 1)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `Deck` (`deck_id`, `user_id`, `name_deck`, `description`, `create_at`, `icon`, `color`, `updated_at`, `deleted`)
+                VALUES ('d1', 'u1', 'Cơ bản', NULL, '2026-04-20T08:00:00Z', 'book', 'mint', '2026-04-20T08:00:00Z', 0)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `Word` (
+                    `word_id`, `deck_id`, `term`, `meaning`, `phonetic`, `example`, `note`,
+                    `status`, `correct_streak`, `wrong_count`, `interval_days`,
+                    `next_review_at`, `last_reviewed_at`, `create_at`, `updated_at`, `deleted`
+                ) VALUES
+                    ('w1', 'd1', 'nest', 'tổ chim', '/nest/', NULL, NULL, 'egg', 0, 0, 0, NULL, NULL, '2026-04-20T08:01:00Z', '2026-04-20T08:01:00Z', 0)
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `study_history` (`entry_id`, `word_id`, `result`, `mode`, `created_at`)
+                VALUES ('h1', 'w1', 'wrong', 'type_in', '2026-04-21T08:00:00Z')
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val migrated = helper.runMigrationsAndValidate(
+            TEST_DB,
+            5,
+            true,
+            DbMigrations.MIGRATION_3_4,
+            DbMigrations.MIGRATION_4_5,
+        )
+        migrated.query("PRAGMA foreign_key_check").use { cursor ->
+            assertEquals(0, cursor.count)
+        }
+        migrated.close()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
+            .addMigrations(*DbMigrations.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val w1 = roomDb.wordDao().getById("w1")!!
+            assertEquals(2.5, w1.easeFactor, 0.0001)
+            assertEquals("egg", w1.status)
+            assertNull(w1.lastReviewedAt)
+            assertEquals(1, roomDb.studyHistoryDao().getAllHistoryByUser("u1").size)
+            assertEquals(DbMigrations.DEFAULT_MIGRATED_UPDATED_AT, roomDb.settingDao().getByUserId("u1")?.updatedAt)
+        } finally {
+            roomDb.close()
+        }
+    }
+
+    @Test
+    fun migrate2To5_fullChainPreservesAllDataForeignKeysAndDefaultEaseFactor() = runTest {
+        helper.createDatabase(TEST_DB, 2).apply {
+            execSQL(
+                """
+                INSERT INTO `User` (`user_id`, `email`, `password_hash`, `display_name`, `is_active`, `create_at`, `last_login_at`)
+                VALUES ('u1', 'khang@wordnest.app', 'hash', 'Khang', 1, '2026-04-20T08:00:00Z', '2026-04-20T08:00:00Z')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `Deck` (`deck_id`, `user_id`, `name_deck`, `description`, `create_at`, `icon`, `color`)
+                VALUES ('d1', 'u1', 'Du lịch', 'Sân bay', '2026-04-20T08:00:00Z', 'plane', 'mint')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO `Word` (
+                    `word_id`, `deck_id`, `term`, `meaning`, `phonetic`, `example`, `note`,
+                    `status`, `correct_streak`, `wrong_count`, `interval_days`,
+                    `next_review_at`, `last_review_at`, `create_at`
+                ) VALUES
+                    ('w1', 'd1', 'airport', 'sân bay', '/ˈeəpɔːt/', 'At the airport.', 'note', 'BIRD', 5, 1, 21, '2026-05-11', '2026-04-20T09:00:00Z', '2026-04-20T08:01:00Z')
+                """.trimIndent()
+            )
+            close()
+        }
+
+        val migrated = helper.runMigrationsAndValidate(
+            TEST_DB,
+            5,
+            true,
+            DbMigrations.MIGRATION_2_3,
+            DbMigrations.MIGRATION_3_4,
+            DbMigrations.MIGRATION_4_5,
+        )
+        migrated.query("PRAGMA foreign_key_check").use { cursor ->
+            assertEquals(0, cursor.count)
+        }
+        migrated.close()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
+            .addMigrations(*DbMigrations.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val w1 = roomDb.wordDao().getById("w1")!!
+            assertEquals("bird", w1.status)
+            assertEquals(5, w1.correctStreak)
+            assertEquals(1, w1.wrongCount)
+            assertEquals(21, w1.intervalDays)
+            assertEquals("2026-05-11", w1.nextReviewAt)
+            assertEquals("2026-04-20T09:00:00Z", w1.lastReviewedAt)
+            assertEquals(2.5, w1.easeFactor, 0.0001)
+            assertFalse(w1.deleted)
+        } finally {
+            roomDb.close()
+        }
+    }
 }

@@ -159,4 +159,53 @@ class ClozeExampleParserTest {
             ClozeExampleParser.parse(raw, "airport")
         )
     }
+
+    // TC11: Từ chối kiểu không phải chuỗi (số, boolean, mảng, object, null)
+    @Test
+    fun nonStringJsonFields_returnsNull() {
+        val payloads = listOf(
+            """{"example": 12345, "translation": "Bản dịch."}""",
+            """{"example": "We went to the ___.", "translation": true}""",
+            """{"example": null, "translation": "Bản dịch."}""",
+            """{"example": "We went to the ___.", "translation": null}""",
+            """{"example": ["We went to the ___."], "translation": "Bản dịch."}""",
+            """{"example": {"text": "We went to the ___."}, "translation": "Bản dịch."}""",
+        )
+        for (raw in payloads) {
+            assertNull("Must reject non-string field in $raw", ClozeExampleParser.parse(raw, "airport"))
+        }
+    }
+
+    // TC12: Từ chối độ dài vượt giới hạn hoặc chỗ trống dính chữ / sai số gạch dưới
+    @Test
+    fun overLengthOrMalformedBlank_returnsNull() {
+        val longExample = """{"example": "${"a ".repeat(260)}___.", "translation": "Bản dịch ngắn."}"""
+        val longTranslation = """{"example": "I arrived at the ___.", "translation": "${"b".repeat(501)}"}"""
+        val gluedBlank = """{"example": "I arrived at the___early.", "translation": "Tôi đến sân bay sớm."}"""
+        val fourUnderscores = """{"example": "I arrived at the ____ early.", "translation": "Tôi đến sân bay sớm."}"""
+        val twoUnderscores = """{"example": "I arrived at the __ early.", "translation": "Tôi đến sân bay sớm."}"""
+        val blankInTranslation = """{"example": "I arrived at the ___ early.", "translation": "Tôi đến ___ sớm."}"""
+
+        listOf(longExample, longTranslation, gluedBlank, fourUnderscores, twoUnderscores, blankInTranslation)
+            .forEach { raw ->
+                assertNull("Must reject malformed/over-length payload: $raw", ClozeExampleParser.parse(raw, "airport"))
+            }
+    }
+
+    // TC13: Dựng câu tiếng Anh hoàn chỉnh và kiểm định vòng tròn qua ExampleHole
+    @Test
+    fun toCompletedSentence_reconstructsEnglishSentenceAndRoundTripsWithExampleHole() {
+        val raw = """
+            {
+                "example": "We arrived at the ___ early.",
+                "translation": "Chúng tôi đến sân bay sớm."
+            }
+        """.trimIndent()
+
+        val cloze = ClozeExampleParser.parse(raw, "airport")!!
+        val completed = ClozeExampleParser.toCompletedSentence(cloze, "airport")
+
+        assertEquals("We arrived at the airport early.", completed)
+        assertEquals("We arrived at the ___ early.", com.wordnest.util.ExampleHole.replace(completed, "airport"))
+    }
 }

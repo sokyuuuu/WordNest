@@ -32,8 +32,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.wordnest.data.study.StudyScope
+import com.wordnest.data.study.StudySessionMode
 import com.wordnest.di.appContainer
-import com.wordnest.ui.auth.LoginScreen
 import com.wordnest.ui.decks.DeckDetailScreen
 import com.wordnest.ui.decks.DeckDetailViewModel
 import com.wordnest.ui.decks.DeckDetailViewModelFactory
@@ -41,6 +42,8 @@ import com.wordnest.ui.decks.DeckFormScreen
 import com.wordnest.ui.decks.DeckListScreen
 import com.wordnest.ui.decks.DeckViewModel
 import com.wordnest.ui.decks.DeckViewModelFactory
+import com.wordnest.ui.decks.PresetDeckViewModel
+import com.wordnest.ui.decks.PresetDeckViewModelFactory
 import com.wordnest.ui.decks.SearchScreen
 import com.wordnest.ui.decks.SearchViewModel
 import com.wordnest.ui.decks.SearchViewModelFactory
@@ -49,21 +52,26 @@ import com.wordnest.ui.decks.WordFormViewModel
 import com.wordnest.ui.decks.WordFormViewModelFactory
 import com.wordnest.ui.ai.GeminiChatScreen
 import com.wordnest.ui.home.HomeScreen
+import com.wordnest.ui.navigation.StudyNavigation
 import com.wordnest.ui.settings.SettingsScreen
 import com.wordnest.ui.study.StatisticsScreenContent
 import com.wordnest.ui.study.StudyFlowScreen
+import com.wordnest.ui.study.StudyReadyScreen
+import com.wordnest.viewmodel.GeminiViewModel
+import com.wordnest.viewmodel.GeminiViewModelFactory
+import com.wordnest.viewmodel.StudyReadyViewModel
+import com.wordnest.viewmodel.StudyReadyViewModelFactory
 import com.wordnest.viewmodel.StudyViewModel
+import com.wordnest.viewmodel.StudyViewModelFactory
 
 private enum class TopLevelRoute(val route: String, val label: String, val icon: ImageVector) {
     Home("home", "Trang chủ", Icons.Filled.Home),
-    Decks("decks", "Các Tủ", Icons.Filled.Folder),
+    Decks("decks", "Các Tổ", Icons.Filled.Folder),
     Statistics("statistics", "Thống kê", Icons.Filled.BarChart),
     Settings("settings", "Cài đặt", Icons.Filled.Settings),
 }
 
-private const val STUDY_ROUTE = "study"
 private const val AI_ROUTE = "ai_chat"
-private const val LOGIN_ROUTE = "login"
 private const val DECK_NEW_ROUTE = "deck/new"
 private const val DECK_DETAIL_ROUTE = "deck/{deckId}"
 private const val DECK_EDIT_ROUTE = "deck/{deckId}/edit"
@@ -86,11 +94,11 @@ fun WordNestApp() {
     val deckViewModel: DeckViewModel = viewModel(
         factory = remember(app) { DeckViewModelFactory(
                 app.appContainer().deckRepository,
-                app.appContainer().authRepository.currentUserId,
+                app.appContainer().appCurrentUserId,
             ) },
     )
     val authViewModel: com.wordnest.viewmodel.AuthViewModel = viewModel()
-    val user by authViewModel.user.collectAsStateWithLifecycle()
+    val activeSession by authViewModel.activeSession.collectAsStateWithLifecycle()
     androidx.compose.runtime.LaunchedEffect(aiEnabled, currentDestination?.route) {
         if (!aiEnabled && currentDestination?.route == AI_ROUTE) navController.popBackStack()
     }
@@ -156,7 +164,19 @@ fun WordNestApp() {
         ) {
             composable(TopLevelRoute.Home.route) {
                 HomeScreen(
-                    onStudyClick = { navController.navigate(STUDY_ROUTE) },
+                    onStudyClick = {
+                        if (!StudyNavigation.isAnyStudyRoute(navController.currentDestination?.route)) {
+                            navController.navigate(
+                                StudyNavigation.buildRoute(
+                                    deckId = null,
+                                    mode = StudySessionMode.MIXED,
+                                    scope = StudyScope.DUE,
+                                ),
+                            ) {
+                                launchSingleTop = true
+                            }
+                        }
+                    },
                     onSeeAllDecks = {
                         navController.navigate(TopLevelRoute.Decks.route) {
                             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -165,7 +185,7 @@ fun WordNestApp() {
                     },
                     onOpenDeck = { deckId -> navController.navigate(deckDetailRoute(deckId)) },
                     onCreateDeck = { navController.navigate(DECK_NEW_ROUTE) },
-                    userName = user?.displayName,
+                    userName = activeSession?.profile?.displayName,
                 )
             }
             composable(TopLevelRoute.Decks.route) {
@@ -182,7 +202,7 @@ fun WordNestApp() {
                     factory = remember(app) {
                         SearchViewModelFactory(
                             app.appContainer().wordRepository,
-                            app.appContainer().authRepository.currentUserId,
+                            app.appContainer().appCurrentUserId,
                         )
                     },
                 )
@@ -193,10 +213,21 @@ fun WordNestApp() {
                 )
             }
             composable(DECK_NEW_ROUTE) {
+                val container = app.appContainer()
+                val presetViewModel: PresetDeckViewModel = viewModel(
+                    factory = remember(container) { PresetDeckViewModelFactory(container) },
+                )
                 DeckFormScreen(
                     deckId = null,
                     viewModel = deckViewModel,
+                    presetViewModel = presetViewModel,
                     onNavigateBack = { navController.popBackStack() },
+                    onPresetDeckAdded = { createdDeckId ->
+                        navController.popBackStack(DECK_NEW_ROUTE, inclusive = true)
+                        navController.navigate(deckDetailRoute(createdDeckId)) {
+                            launchSingleTop = true
+                        }
+                    },
                 )
             }
             composable(
@@ -205,12 +236,11 @@ fun WordNestApp() {
             ) { entry ->
                 val deckId = entry.arguments?.getString("deckId") ?: return@composable
                 val detailViewModel: DeckDetailViewModel = viewModel(
+                    viewModelStoreOwner = entry,
                     factory = remember(app, deckId) {
-                        val container = app.appContainer()
                         DeckDetailViewModelFactory(
                             deckId = deckId,
-                            deckRepository = container.deckRepository,
-                            wordRepository = container.wordRepository,
+                            container = app.appContainer(),
                         )
                     },
                 )
@@ -220,6 +250,22 @@ fun WordNestApp() {
                     onEditDeck = { navController.navigate(deckEditRoute(deckId)) },
                     onAddWord = { navController.navigate(wordNewRoute(deckId)) },
                     onEditWord = { wordId -> navController.navigate(wordEditRoute(deckId, wordId)) },
+                    onStartStudy = { mode, _ ->
+                        val verifiedDeckId = detailViewModel.uiState.value.deck?.deckId
+                        if (!StudyNavigation.isAnyStudyRoute(navController.currentDestination?.route) &&
+                            !verifiedDeckId.isNullOrBlank()
+                        ) {
+                            navController.navigate(
+                                StudyNavigation.buildReadyRoute(
+                                    deckId = verifiedDeckId,
+                                    mode = mode,
+                                    scope = StudyScope.ALL,
+                                ),
+                            ) {
+                                launchSingleTop = true
+                            }
+                        }
+                    },
                 )
             }
             composable(
@@ -279,29 +325,148 @@ fun WordNestApp() {
                     onNavigateBack = { navController.popBackStack() },
                 )
             }
-            composable(AI_ROUTE) {
+            composable(AI_ROUTE) { entry ->
                 if (aiEnabled) {
-                    GeminiChatScreen(onBack = { navController.popBackStack() })
+                    val container = app.appContainer()
+                    val geminiViewModel: GeminiViewModel = viewModel(
+                        viewModelStoreOwner = entry,
+                        factory = remember(container) { GeminiViewModelFactory(container) },
+                    )
+                    GeminiChatScreen(
+                        onBack = { navController.popBackStack() },
+                        viewModel = geminiViewModel,
+                    )
                 }
             }
-            composable(TopLevelRoute.Statistics.route) {
-                // Thống kê dùng dữ liệu đàn từ hiện tại (F16); tạo ViewModel riêng
+            composable(TopLevelRoute.Statistics.route) { entry ->
+                // Thống kê dùng dữ liệu đàn từ hiện tại (F16); tạo ViewModel chỉ đọc riêng
                 // cho tab để không đụng phiên học đang dở của route "study".
-                val statsViewModel: StudyViewModel = viewModel()
+                val container = app.appContainer()
+                val statsViewModel: StudyViewModel = viewModel(
+                    viewModelStoreOwner = entry,
+                    factory = remember(app, container) {
+                        StudyViewModelFactory(application = app, container = container)
+                    },
+                )
                 val words by statsViewModel.words.collectAsStateWithLifecycle()
                 StatisticsScreenContent(words = words, onBack = null)
             }
             composable(TopLevelRoute.Settings.route) {
-                SettingsScreen(onLoginClick = { navController.navigate(LOGIN_ROUTE) })
+                SettingsScreen()
             }
-            composable(LOGIN_ROUTE) {
-                LoginScreen(onExit = { navController.popBackStack() })
+            composable(
+                route = StudyNavigation.READY_ROUTE_PATTERN,
+                arguments = StudyNavigation.navArguments,
+            ) { entry ->
+                val container = app.appContainer()
+                val capturedUid = remember(entry, container) {
+                    container.activeSession.value?.uid ?: container.appCurrentUserId.value
+                }
+                val routeResult = remember(entry, capturedUid) {
+                    StudyNavigation.parseReadyNavArguments(entry.arguments, currentUserId = capturedUid)
+                }
+                val readyViewModel: StudyReadyViewModel = viewModel(
+                    viewModelStoreOwner = entry,
+                    factory = remember(container, routeResult) {
+                        StudyReadyViewModelFactory(
+                            container = container,
+                            routeResult = routeResult,
+                        )
+                    },
+                )
+                StudyReadyScreen(
+                    viewModel = readyViewModel,
+                    onNavigateBack = {
+                        if (!navController.popBackStack()) {
+                            navController.navigate(TopLevelRoute.Home.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                    onExitToDeckList = {
+                        val poppedToDecks = navController.popBackStack(
+                            route = TopLevelRoute.Decks.route,
+                            inclusive = false,
+                        )
+                        if (!poppedToDecks) {
+                            val poppedToHome = navController.popBackStack(
+                                route = TopLevelRoute.Home.route,
+                                inclusive = false,
+                            )
+                            if (!poppedToHome) {
+                                navController.navigate(TopLevelRoute.Decks.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                    },
+                    onLaunchStudy = { request ->
+                        if (!StudyNavigation.isStudyRoute(navController.currentDestination?.route)) {
+                            navController.navigate(
+                                StudyNavigation.buildRoute(
+                                    deckId = request.deckId,
+                                    mode = request.mode,
+                                    scope = request.scope,
+                                ),
+                            ) {
+                                popUpTo(entry.destination.id) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                )
             }
-            composable(STUDY_ROUTE) {
-                val studyViewModel: StudyViewModel = viewModel()
+            composable(
+                route = StudyNavigation.ROUTE_PATTERN,
+                arguments = StudyNavigation.navArguments,
+            ) { entry ->
+                val container = app.appContainer()
+                val capturedUid = remember(entry, container) {
+                    container.activeSession.value?.uid ?: container.appCurrentUserId.value
+                }
+                val routeResult = remember(entry, capturedUid) {
+                    StudyNavigation.parseNavArguments(entry.arguments, currentUserId = capturedUid)
+                }
+                val studyViewModel: StudyViewModel = viewModel(
+                    viewModelStoreOwner = entry,
+                    factory = remember(app, container, routeResult) {
+                        StudyViewModelFactory(
+                            application = app,
+                            container = container,
+                            routeResult = routeResult,
+                        )
+                    },
+                )
                 StudyFlowScreen(
                     viewModel = studyViewModel,
-                    onExit = { navController.popBackStack() },
+                    onExit = {
+                        if (!navController.popBackStack()) {
+                            navController.navigate(TopLevelRoute.Home.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                                launchSingleTop = true
+                            }
+                        }
+                    },
+                    onExitToDeckList = {
+                        val poppedToDecks = navController.popBackStack(
+                            route = TopLevelRoute.Decks.route,
+                            inclusive = false,
+                        )
+                        if (!poppedToDecks) {
+                            val poppedToHome = navController.popBackStack(
+                                route = TopLevelRoute.Home.route,
+                                inclusive = false,
+                            )
+                            if (!poppedToHome) {
+                                navController.navigate(TopLevelRoute.Decks.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) { inclusive = false }
+                                    launchSingleTop = true
+                                }
+                            }
+                        }
+                    },
                 )
             }
         }

@@ -20,7 +20,7 @@ class StudyHistoryRoomRepositoryTest : BaseDbTest() {
 
     @Before
     fun initRepo() = runTest {
-        repo = StudyHistoryRoomRepository(db.studyHistoryDao())
+        repo = StudyHistoryRoomRepository(db.studyHistoryDao(), kotlinx.coroutines.flow.MutableStateFlow(testUserId))
         db.deckDao().insert(
             Deck(
                 deckId = "d1",

@@ -109,11 +109,11 @@ class DeckViewModel(
                     color = color,
                 ).onSuccess { deck ->
                     _events.tryEmit(DeckEvent.DeckCreated(deck))
-                    _events.tryEmit(DeckEvent.ShowMessage("Đã tạo Tổ \"${deck.nameDeck}\""))
+                    _events.tryEmit(DeckEvent.ShowMessage("Đã tạo Tổ “${deck.nameDeck}”."))
                     onSuccess(deck)
                 }.onFailure { err ->
                     _events.tryEmit(
-                        DeckEvent.ShowMessage(err.message ?: "Không tạo được Tổ", isError = true),
+                        DeckEvent.ShowMessage(err.message ?: "Không tạo được Tổ. Hãy thử lại sau.", isError = true),
                     )
                 }
             } finally {
@@ -144,11 +144,11 @@ class DeckViewModel(
                     newColor = newColor,
                 ).onSuccess {
                     _events.tryEmit(DeckEvent.DeckUpdated)
-                    _events.tryEmit(DeckEvent.ShowMessage("Đã cập nhật Tổ"))
+                    _events.tryEmit(DeckEvent.ShowMessage("Đã cập nhật Tổ."))
                     onSuccess()
                 }.onFailure { err ->
                     _events.tryEmit(
-                        DeckEvent.ShowMessage(err.message ?: "Không sửa được Tổ", isError = true),
+                        DeckEvent.ShowMessage(err.message ?: "Không cập nhật được Tổ. Hãy thử lại sau.", isError = true),
                     )
                 }
             } finally {
@@ -157,7 +157,7 @@ class DeckViewModel(
         }
     }
 
-    /** F02: Xoá mềm Tổ cùng toàn bộ từ bên trong (tuân thủ hợp đồng Firestore FB3). */
+    /** F02: Xóa mềm Tổ cùng toàn bộ từ bên trong (tuân thủ hợp đồng Firestore FB3). */
     fun deleteDeck(
         deckId: String,
         onSuccess: () -> Unit = {},
@@ -166,12 +166,12 @@ class DeckViewModel(
             deckRepository.deleteDeck(deckId)
                 .onSuccess {
                     _events.tryEmit(DeckEvent.DeckDeleted)
-                    _events.tryEmit(DeckEvent.ShowMessage("Đã xóa Tổ"))
+                    _events.tryEmit(DeckEvent.ShowMessage("Đã xóa Tổ."))
                     onSuccess()
                 }
                 .onFailure { err ->
                     _events.tryEmit(
-                        DeckEvent.ShowMessage(err.message ?: "Không xóa được Tổ", isError = true),
+                        DeckEvent.ShowMessage(err.message ?: "Không xóa được Tổ. Hãy thử lại sau.", isError = true),
                     )
                 }
         }

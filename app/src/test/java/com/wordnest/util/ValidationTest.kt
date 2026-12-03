@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ValidationTest {
@@ -13,7 +14,9 @@ class ValidationTest {
 
     @Test
     fun validateDeckName_blankOrSpacesOnly_returnsError() {
-        assertNotNull(Validation.validateDeckName(""))
+        val blankErr = Validation.validateDeckName("")
+        assertNotNull(blankErr)
+        assertTrue(blankErr!!.contains("Hãy nhập"))
         assertNotNull(Validation.validateDeckName("   \t\n  "))
     }
 

@@ -98,7 +98,6 @@ private class StaticStudyWordSource(
     private val items: List<StudyWord>,
 ) : StudyWordSource {
     override fun words(): Flow<List<StudyWord>> = flowOf(items)
-    override suspend fun save(word: StudyWord) = Unit
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -132,13 +131,13 @@ class SpeakerTest {
         val vm = StudyViewModel(
             application = app,
             source = StaticStudyWordSource(sampleWords),
-            studyDays = flowOf(emptySet()),
-            studyHistoryRoom = null,
             today = today,
             clock = { fixedInstant },
             speaker = speaker,
         )
         vm.words.first { it.size == sampleWords.size }
+        vm.ensureSessionStarted()
+        vm.uiPhase.first { it == com.wordnest.data.study.StudyUiPhase.Ready }
         return vm
     }
 
@@ -196,7 +195,10 @@ class SpeakerTest {
             expectNoEvents()
 
             fakeSpeaker.emitStatus(SpeakStatus.MissingData)
-            assertEquals(StudyViewModel.SPEAKER_UNAVAILABLE_MESSAGE, awaitItem())
+            val missingMessage = awaitItem()
+            assertEquals(StudyViewModel.SPEAKER_UNAVAILABLE_MESSAGE, missingMessage)
+            assertTrue(missingMessage.contains("tiếng Anh"))
+            assertTrue(missingMessage.contains("Cài đặt"))
 
             fakeSpeaker.emitStatus(SpeakStatus.Unsupported)
             assertEquals(StudyViewModel.SPEAKER_UNAVAILABLE_MESSAGE, awaitItem())

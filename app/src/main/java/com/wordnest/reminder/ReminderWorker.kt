@@ -18,7 +18,6 @@ import com.google.firebase.remoteconfig.FirebaseRemoteConfig
 import com.wordnest.MainActivity
 import com.wordnest.data.config.AppConfigRepository
 import com.wordnest.di.appContainer
-import com.wordnest.util.Constants
 import com.wordnest.util.mostRecentReminderDate
 import java.time.ZonedDateTime
 import kotlinx.coroutines.flow.first
@@ -27,11 +26,18 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
     override suspend fun doWork(): Result {
         val context = applicationContext
-        val userId = FirebaseAuth.getInstance().currentUser?.uid ?: Constants.DEFAULT_USER_ID
-        val settings = (context as android.app.Application)
-            .appContainer().settingsRepository.settingsForUser(userId).first()
-        if (!settings.reminderEnabled) return Result.success()
+        val container = (context as android.app.Application).appContainer()
+        val lease = container.activeSession.value ?: return Result.success()
+        val userId = lease.uid
+        val auth = FirebaseAuth.getInstance()
         val requestedUser = inputData.getString(USER_ID)
+        val requestedGeneration = inputData.getLong(SESSION_GENERATION, -1L).takeIf { it >= 0L }
+        fun isCurrent(): Boolean = container.appSessionRepository.isCurrent(lease) &&
+            matchesReminderSession(lease, requestedUser, requestedGeneration, auth.currentUser?.takeUnless { it.isAnonymous }?.uid)
+        if (!isCurrent()) return Result.success()
+        val settings = container.settingsRepository.settingsForUser(userId).first()
+        if (!isCurrent()) return Result.success()
+        if (!settings.reminderEnabled) return Result.success()
         val requestedTime = inputData.getString(REMINDER_TIME)
         if (requestedUser != null && requestedUser != userId) return Result.success()
         if (requestedTime != null && requestedTime != settings.reminderTime.toString()) {
@@ -43,8 +49,9 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val day = mostRecentReminderDate(now, settings.reminderTime, delay).toString()
         val cloudDate = inputData.getString(CLOUD_DATE)
         if (cloudDate == null) {
-            ReminderScheduler.reschedule(context, id, userId, settings.reminderTime, delay)
-        } else if (userId == Constants.DEFAULT_USER_ID || cloudDate != day ||
+            if (!isCurrent()) return Result.success()
+            ReminderScheduler.reschedule(context, id, userId, settings.reminderTime, delay, lease.generation)
+        } else if (cloudDate != day ||
             !FirebaseRemoteConfig.getInstance().getBoolean(AppConfigRepository.CLOUD_REMINDERS)
         ) {
             return Result.success()
@@ -52,16 +59,17 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         if (!canPostNotifications()) return Result.success()
 
         synchronized(notificationLock) {
+            if (!isCurrent()) return Result.success()
             val delivered = context.getSharedPreferences("study_reminder_delivery", Context.MODE_PRIVATE)
             if (delivered.getString(userId, null) != day) {
-                postNotification()
-                delivered.edit().putString(userId, day).apply()
+                if (postNotification(::isCurrent)) delivered.edit().putString(userId, day).apply()
             }
         }
         return Result.success()
     }
 
-    private fun postNotification() {
+    private fun postNotification(stillCurrent: () -> Boolean): Boolean {
+        if (!stillCurrent()) return false
         createChannel()
 
         val openApp = PendingIntent.getActivity(
@@ -74,12 +82,14 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("Đến giờ học rồi!")
-            .setContentText("Đàn chim của bạn đang chờ được ăn. Học vài từ hôm nay nhé.")
+            .setContentText("Đàn chim của bạn đang chờ ôn bài. Mở WordNest học vài từ hôm nay nhé!")
             .setContentIntent(openApp)
             .setAutoCancel(true)
             .build()
 
+        if (!stillCurrent()) return false
         NotificationManagerCompat.from(applicationContext).notify(NOTIFICATION_ID, notification)
+        return true
     }
 
     private fun canPostNotifications(): Boolean {
@@ -106,6 +116,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : CoroutineWork
         const val CLOUD_DATE = "cloud_date"
         const val REMINDER_TIME = "reminder_time"
         const val LOCAL_DELAY_MINUTES = "local_delay_minutes"
+        const val SESSION_GENERATION = "session_generation"
         private val notificationLock = Any()
         const val CHANNEL_ID = "daily_reminder_channel"
         private const val NOTIFICATION_ID = 1001

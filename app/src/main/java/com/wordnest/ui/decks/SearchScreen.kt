@@ -172,7 +172,7 @@ fun SearchScreen(
                         EmptyState(
                             emoji = "🪺",
                             title = "Không tìm thấy từ nào",
-                            subtitle = "Không có từ phù hợp với \"${uiState.query.trim()}\". Thử từ khóa khác nhé!",
+                            subtitle = "Không có từ phù hợp với “${uiState.query.trim()}”. Hãy thử từ khóa khác nhé!",
                         )
                     }
                 }

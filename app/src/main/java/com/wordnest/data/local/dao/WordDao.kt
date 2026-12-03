@@ -28,6 +28,10 @@ interface WordDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(words: List<Word>)
 
+    /** Chèn danh sách từ mới với chiến lược ABORT cho clone, rollback toàn bộ khi va PK/FK. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertNewWords(words: List<Word>)
+
     @Delete
     suspend fun delete(word: Word)
 
@@ -68,11 +72,17 @@ interface WordDao {
     fun observeWordsByStatus(deckId: String, status: String): Flow<List<Word>>
 
     @Query("""
-        SELECT * FROM Word
-        WHERE deck_id = :deckId
-          AND deleted = 0
-          AND (next_review_at IS NULL OR next_review_at <= :today)
-        ORDER BY next_review_at ASC
+        SELECT w.* FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE w.deck_id = :deckId
+          AND d.deleted = 0
+          AND w.deleted = 0
+          AND (
+              w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+              OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+              OR w.next_review_at <= :today
+          )
+        ORDER BY w.next_review_at ASC
         LIMIT :limit
     """)
     suspend fun getDueWordsByDeck(deckId: String, today: String, limit: Int = 50): List<Word>
@@ -83,7 +93,11 @@ interface WordDao {
         WHERE d.user_id = :userId
           AND d.deleted = 0
           AND w.deleted = 0
-          AND (w.next_review_at IS NULL OR w.next_review_at <= :today)
+          AND (
+              w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+              OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+              OR w.next_review_at <= :today
+          )
         ORDER BY w.next_review_at ASC
         LIMIT :limit
     """)
@@ -126,10 +140,42 @@ interface WordDao {
         WHERE d.user_id = :userId
           AND d.deleted = 0
           AND w.deleted = 0
-          AND w.next_review_at IS NOT NULL
-          AND w.next_review_at <= :today
+          AND (
+              w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+              OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+              OR w.next_review_at <= :today
+          )
     """)
     fun observeDueCountByUser(userId: String, today: String): Flow<Int>
+
+    @Query("""
+        SELECT COUNT(*) FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE d.user_id = :userId
+          AND d.deleted = 0
+          AND w.deleted = 0
+          AND (
+              w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+              OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+              OR w.next_review_at <= :today
+          )
+    """)
+    suspend fun countDueByUser(userId: String, today: String): Int
+
+    @Query("""
+        SELECT COUNT(*) FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE d.user_id = :userId
+          AND d.deck_id = :deckId
+          AND d.deleted = 0
+          AND w.deleted = 0
+          AND (
+              w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+              OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+              OR w.next_review_at <= :today
+          )
+    """)
+    suspend fun countDueByDeckForUser(userId: String, deckId: String, today: String): Int
 
     @Query("""
         SELECT * FROM Word
@@ -222,6 +268,36 @@ interface WordDao {
     @Query("UPDATE Word SET example = :example, updated_at = :updatedAt WHERE word_id = :wordId AND deleted = 0")
     suspend fun updateExample(wordId: String, example: String?, updatedAt: String): Int
 
+    /**
+     * Lưu câu ví dụ AI sinh chỉ khi từ vẫn đang hoạt động, thuộc đúng chủ sở hữu và chưa bị chỉnh sửa
+     * (`term`, `meaning`, `example`, `updated_at` khớp ảnh chụp ban đầu). Tuyệt đối không chạm cột SRS (009 — T019).
+     */
+    @Query("""
+        UPDATE Word
+        SET example = :newExample,
+            updated_at = :updatedAt
+        WHERE word_id = :wordId
+          AND deleted = 0
+          AND deck_id IN (SELECT deck_id FROM Deck WHERE user_id = :userId AND deleted = 0)
+          AND term = :expectedTerm
+          AND meaning = :expectedMeaning
+          AND updated_at = :expectedUpdatedAt
+          AND (
+              (:expectedExample IS NULL AND (example IS NULL OR TRIM(example) = ''))
+              OR example = :expectedExample
+          )
+    """)
+    suspend fun updateExampleIfUnchanged(
+        wordId: String,
+        userId: String,
+        expectedTerm: String,
+        expectedMeaning: String,
+        expectedExample: String?,
+        expectedUpdatedAt: String,
+        newExample: String,
+        updatedAt: String,
+    ): Int
+
     @Query("""
         UPDATE Word
         SET status = :status,
@@ -243,4 +319,107 @@ interface WordDao {
         lastReviewedAt: String?,
         updatedAt: String
     )
+
+    /** Đọc một từ đang hoạt động kèm xác minh chủ sở hữu qua JOIN Deck (không nhận Tổ/từ đã xóa). */
+    @Query("""
+        SELECT w.* FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE w.word_id = :wordId
+          AND d.user_id = :userId
+          AND d.deleted = 0
+          AND w.deleted = 0
+        LIMIT 1
+    """)
+    suspend fun getActiveWordForUser(wordId: String, userId: String): Word?
+
+    /** Đọc một từ đang hoạt động thuộc đúng Tổ và đúng chủ sở hữu. */
+    @Query("""
+        SELECT w.* FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE w.word_id = :wordId
+          AND d.deck_id = :deckId
+          AND d.user_id = :userId
+          AND d.deleted = 0
+          AND w.deleted = 0
+        LIMIT 1
+    """)
+    suspend fun getActiveWordForUserInDeck(wordId: String, userId: String, deckId: String): Word?
+
+    /** Toàn bộ từ đang hoạt động thuộc đúng tài khoản (JOIN Deck active), dùng cho snapshot phiên SRS. */
+    @Query("""
+        SELECT w.* FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE d.user_id = :userId
+          AND d.deleted = 0
+          AND w.deleted = 0
+        ORDER BY w.create_at ASC, w.word_id ASC
+    """)
+    suspend fun getActiveWordsForUser(userId: String): List<Word>
+
+    /** Toàn bộ từ đang hoạt động thuộc đúng Tổ và đúng tài khoản (JOIN Deck active). */
+    @Query("""
+        SELECT w.* FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE d.user_id = :userId
+          AND d.deck_id = :deckId
+          AND d.deleted = 0
+          AND w.deleted = 0
+        ORDER BY w.create_at ASC, w.word_id ASC
+    """)
+    suspend fun getActiveWordsForUserInDeck(userId: String, deckId: String): List<Word>
+
+    /** Tra chủ sở hữu của một từ kể cả đã xóa mềm (dùng đối chiếu quyền khi phát hiện duplicate entryId). */
+    @Query("""
+        SELECT d.user_id FROM Word w
+        INNER JOIN Deck d ON d.deck_id = w.deck_id
+        WHERE w.word_id = :wordId
+        LIMIT 1
+    """)
+    suspend fun getOwnerUserIdIncludingDeleted(wordId: String): String?
+
+    /**
+     * Cập nhật riêng các cột tiến độ SRS (sparse UPDATE, không chạm term/meaning/example/note)
+     * với điều kiện xác minh chủ sở hữu và Tổ/từ còn active.
+     */
+    @Query("""
+        UPDATE Word
+        SET status = :status,
+            correct_streak = :correctStreak,
+            wrong_count = :wrongCount,
+            interval_days = :intervalDays,
+            next_review_at = :nextReviewAt,
+            last_reviewed_at = :lastReviewedAt,
+            ease_factor = :easeFactor,
+            updated_at = :updatedAt
+        WHERE word_id = :wordId
+          AND deleted = 0
+          AND deck_id IN (SELECT deck_id FROM Deck WHERE user_id = :userId AND deleted = 0)
+    """)
+    suspend fun updateSrsReviewProgress(
+        wordId: String,
+        userId: String,
+        status: String,
+        correctStreak: Int,
+        wrongCount: Int,
+        intervalDays: Int,
+        nextReviewAt: String?,
+        lastReviewedAt: String?,
+        easeFactor: Double,
+        updatedAt: String,
+    ): Int
+
+    /** Sửa riêng trường next_review_at hỏng định dạng về NULL để xếp cần ôn và cập nhật updated_at. */
+    @Query("""
+        UPDATE Word
+        SET next_review_at = NULL,
+            updated_at = :updatedAt
+        WHERE word_id = :wordId
+          AND deleted = 0
+          AND deck_id IN (SELECT deck_id FROM Deck WHERE user_id = :userId AND deleted = 0)
+    """)
+    suspend fun repairNextReviewAtToNull(
+        wordId: String,
+        userId: String,
+        updatedAt: String,
+    ): Int
 }

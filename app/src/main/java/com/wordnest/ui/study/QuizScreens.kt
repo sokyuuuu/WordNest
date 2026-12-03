@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -24,8 +27,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wordnest.data.study.StudyScope
+import com.wordnest.data.study.StudySessionMode
+import com.wordnest.data.study.StudyUiPhase
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnHeader
 import com.wordnest.ui.components.WnOptionButton
@@ -42,7 +49,10 @@ import com.wordnest.viewmodel.StudyViewModel
  * phiên âm, 4 ô đáp án 2×2; báo đúng (✓ xanh) / sai (⊗ đỏ) ngay khi chọn.
  */
 @Composable
-fun QuizScreen(viewModel: StudyViewModel) {
+fun QuizScreen(
+    viewModel: StudyViewModel,
+    onExit: () -> Unit = viewModel::requestExit,
+) {
     val context = LocalContext.current
     LaunchedEffect(viewModel, context) {
         viewModel.speakerErrorEvents.collect { message ->
@@ -55,6 +65,11 @@ fun QuizScreen(viewModel: StudyViewModel) {
 
     val quizIndex by viewModel.quizIndex.collectAsStateWithLifecycle()
     val selected by viewModel.selected.collectAsStateWithLifecycle()
+    val uiPhase by viewModel.uiPhase.collectAsStateWithLifecycle()
+    val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    val noticeMessage by viewModel.noticeMessage.collectAsStateWithLifecycle()
+    val studyContext by viewModel.studyContext.collectAsStateWithLifecycle()
+    val isSaving = uiPhase == StudyUiPhase.AnswerSaving
 
     val question = viewModel.currentQuestion ?: return
 
@@ -65,7 +80,11 @@ fun QuizScreen(viewModel: StudyViewModel) {
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        WnHeader(title = "Trắc nghiệm", onBack = viewModel::showStatistics)
+        WnHeader(
+            title = "Trắc nghiệm",
+            subtitle = studyContextSubtitle(studyContext),
+            onBack = onExit,
+        )
 
         // Tiến độ bài làm
         Column {
@@ -125,16 +144,14 @@ fun QuizScreen(viewModel: StudyViewModel) {
             }
         }
 
-        // Ô đáp án 2×2
+        // Ô đáp án 2×2 (dùng vị trí thật thay vì indexOf để tránh va nghĩa trùng)
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            question.options.chunked(2).forEach { rowOptions ->
+            question.options.withIndex().toList().chunked(2).forEach { rowOptions ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    rowOptions.forEach { optionLabel ->
-                        // TC12-04: các đáp án không trùng nhau nên indexOf là duy nhất.
-                        val optionIndex = question.options.indexOf(optionLabel)
+                    rowOptions.forEach { (optionIndex, optionLabel) ->
                         val state = when {
                             selected == null -> WnOptionState.Normal
                             optionIndex == question.correctIndex -> WnOptionState.Correct
@@ -145,12 +162,59 @@ fun QuizScreen(viewModel: StudyViewModel) {
                             text = optionLabel,
                             state = state,
                             onClick = { viewModel.answerQuestion(optionIndex) },
-                            enabled = selected == null,
+                            enabled = selected == null && !isSaving,
                             modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
+        }
+
+        if (isSaving) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Đang lưu kết quả...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        saveError?.let { err ->
+            WnCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    WnPrimaryButton(
+                        text = "Thử lại",
+                        onClick = viewModel::retryPendingAnswer,
+                        enabled = !isSaving,
+                    )
+                }
+            }
+        }
+
+        noticeMessage?.let { notice ->
+            Text(
+                text = notice,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         val answered = selected != null
@@ -187,6 +251,10 @@ fun QuizScreen(viewModel: StudyViewModel) {
 @Composable
 fun QuizResultScreen(viewModel: StudyViewModel, onHome: () -> Unit = {}) {
     val result by viewModel.result.collectAsStateWithLifecycle()
+    val remaining by viewModel.remainingCounts.collectAsStateWithLifecycle()
+    val studyContext by viewModel.studyContext.collectAsStateWithLifecycle()
+    val contextSubtitle = studyContextSubtitle(studyContext)
+    val exitButtonLabel = studyExitLabel(studyContext.origin, isResultScreen = true)
 
     Column(
         modifier = Modifier
@@ -197,12 +265,59 @@ fun QuizResultScreen(viewModel: StudyViewModel, onHome: () -> Unit = {}) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         result?.let { r ->
-            val isTypeInResult = r.title.contains("điền", ignoreCase = true)
+            val isMixedResult = r.sessionMode == StudySessionMode.MIXED
+            val isMixedFailedGate = isMixedResult && !r.passedThreshold
+            val isTypeInResult = r.sessionMode == StudySessionMode.TYPE_IN ||
+                r.title.contains("điền", ignoreCase = true)
+            val isAllScope = r.sessionScope == StudyScope.ALL
+            val hasMoreInScope = when {
+                isMixedResult -> (remaining?.totalActiveCount ?: 0) > 0
+                isAllScope -> (remaining?.remainingAllCount ?: 0) > 0
+                else -> (remaining?.dueCount ?: 0) > 0
+            }
+            val remainingSummary = when {
+                isMixedFailedGate ->
+                    "Đã ghi nhận hoàn thành ngày ấp hôm nay. Cần đúng trên 70% để mở phiên từ mới — hãy ôn lại ${r.wrongWords.size} từ làm sai (SRS cũng đã xếp lịch sớm hơn)."
+                isMixedResult -> buildString {
+                    append("Đạt ${r.accuracyPercent}% (> 70%) — đã ghi nhận hoàn thành ngày ấp hôm nay. ")
+                    val dueLeft = remaining?.dueCount ?: 0
+                    if (dueLeft > 0) {
+                        append("Còn $dueLeft từ cần học hôm nay theo SRS.")
+                    } else {
+                        append("Đã hoàn thành từ đến hạn hôm nay.")
+                    }
+                    if (r.wrongWords.isNotEmpty()) {
+                        append(" ${r.wrongWords.size} từ làm sai sẽ được ưu tiên ôn sớm ở phiên tới.")
+                    }
+                }
+                isAllScope && studyContext.isDeckScoped && hasMoreInScope ->
+                    "Còn ${remaining?.remainingAllCount ?: 0} từ trong Tổ chưa học ở lượt này."
+                isAllScope && studyContext.isDeckScoped ->
+                    "Bạn đã đi qua toàn bộ từ trong Tổ này!"
+                isAllScope && hasMoreInScope ->
+                    "Còn ${remaining?.remainingAllCount ?: 0} từ trong lượt ôn toàn bộ."
+                isAllScope ->
+                    "Bạn đã xem hết lượt ôn toàn bộ!"
+                hasMoreInScope ->
+                    "Còn ${remaining?.dueCount ?: 0} từ cần học hôm nay."
+                else ->
+                    "Bạn đã hoàn thành hết từ cần học hôm nay!"
+            }
 
-            WnHeader(title = r.title)
+            WnHeader(
+                title = r.title,
+                subtitle = contextSubtitle,
+                onBack = onHome,
+            )
 
             WnResultBanner(
-                title = if (isTypeInResult) "Hoàn thành bài điền từ!" else "Hoàn thành bài kiểm tra!",
+                title = when {
+                    isMixedFailedGate -> "Chưa đạt trên 70% (${r.accuracyPercent}%)"
+                    isMixedResult -> "Hoàn thành phiên học! (${r.accuracyPercent}%)"
+                    isTypeInResult -> "Hoàn thành bài điền từ!"
+                    else -> "Hoàn thành bài kiểm tra!"
+                },
+                subtitle = "${studyModeDisplayName(r.sessionMode)} • $remainingSummary",
             )
 
             Text(
@@ -274,12 +389,32 @@ fun QuizResultScreen(viewModel: StudyViewModel, onHome: () -> Unit = {}) {
                 }
             }
 
-            WnPrimaryButton(
-                text = "Làm lại bài",
-                onClick = { if (isTypeInResult) viewModel.startTypeIn() else viewModel.startQuiz() },
-            )
+            // Một nút chính duy nhất theo ngữ cảnh (FR-011, FR-012, T036 + ngưỡng >70% ở phiên trộn).
+            if (isMixedFailedGate && r.wrongWords.isNotEmpty()) {
+                WnPrimaryButton(
+                    text = "Ôn lại ${r.wrongWords.size} từ vừa sai",
+                    onClick = viewModel::continueSession,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mixed_retry_wrong_button"),
+                )
+            } else if (hasMoreInScope) {
+                WnPrimaryButton(
+                    text = "Học tiếp phiên mới",
+                    onClick = viewModel::continueSession,
+                )
+            } else {
+                WnPrimaryButton(
+                    text = if (studyContext.isDeckScoped) "Học lại Tổ này" else "Ôn thêm tự do",
+                    onClick = {
+                        viewModel.startFreeReview(
+                            modeOverride = if (isTypeInResult) StudySessionMode.TYPE_IN else StudySessionMode.QUIZ,
+                        )
+                    },
+                )
+            }
             WnTextLink(
-                text = "Về trang chủ",
+                text = exitButtonLabel,
                 onClick = onHome,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
             )

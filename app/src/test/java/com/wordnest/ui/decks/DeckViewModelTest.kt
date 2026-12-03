@@ -42,6 +42,7 @@ class DeckViewModelTest : BaseDbTest() {
         tick = 0
         deckRepo = DeckRepository(
             deckDao = db.deckDao(),
+            database = db,
             nowProvider = {
                 tick++
                 "2026-04-20T10:00:%02dZ".format(tick)

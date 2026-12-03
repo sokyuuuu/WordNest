@@ -297,7 +297,7 @@ class WordFormViewModel(
                     it.copy(
                         suggestions = emptyList(),
                         status = WordSuggestStatus.Error(
-                            t.message ?: "Không tải được gợi ý — bạn vẫn có thể nhập tay",
+                            t.message ?: "Không tải được gợi ý. Bạn vẫn có thể tự nhập tay.",
                         ),
                     )
                 }
@@ -324,7 +324,7 @@ class WordFormViewModel(
                             throw ce
                         } catch (t: Throwable) {
                             AutocompleteOutcome.Failed(
-                                t.message ?: "Không tải được gợi ý — bạn vẫn có thể nhập tay",
+                                t.message ?: "Không tải được gợi ý. Bạn vẫn có thể tự nhập tay.",
                             )
                         }
                         emit(outcome)
@@ -387,11 +387,11 @@ class WordFormViewModel(
                     note = note,
                 ).onSuccess { word ->
                     _events.tryEmit(WordFormEvent.WordCreated(word))
-                    _events.tryEmit(WordFormEvent.ShowMessage("Đã thêm từ \"${word.term}\""))
+                    _events.tryEmit(WordFormEvent.ShowMessage("Đã thêm từ “${word.term}”."))
                     onSuccess(word)
                 }.onFailure { err ->
                     _events.tryEmit(
-                        WordFormEvent.ShowMessage(err.message ?: "Không thêm được từ", isError = true),
+                        WordFormEvent.ShowMessage(err.message ?: "Không thêm được từ. Hãy thử lại sau.", isError = true),
                     )
                 }
             } finally {
@@ -423,11 +423,11 @@ class WordFormViewModel(
                     newNote = newNote,
                 ).onSuccess { updated ->
                     _events.tryEmit(WordFormEvent.WordUpdated(updated))
-                    _events.tryEmit(WordFormEvent.ShowMessage("Đã cập nhật từ \"${updated.term}\""))
+                    _events.tryEmit(WordFormEvent.ShowMessage("Đã cập nhật từ “${updated.term}”."))
                     onSuccess(updated)
                 }.onFailure { err ->
                     _events.tryEmit(
-                        WordFormEvent.ShowMessage(err.message ?: "Không sửa được từ", isError = true),
+                        WordFormEvent.ShowMessage(err.message ?: "Không cập nhật được từ. Hãy thử lại sau.", isError = true),
                     )
                 }
             } finally {
@@ -436,7 +436,7 @@ class WordFormViewModel(
         }
     }
 
-    /** F05: Xoá mềm từ ngay trong màn sửa từ (tuân thủ hợp đồng Firestore FB3). */
+    /** F05: Xóa mềm từ ngay trong màn sửa từ (tuân thủ hợp đồng Firestore FB3). */
     fun deleteWord(
         wordId: String,
         onSuccess: () -> Unit = {},
@@ -448,12 +448,12 @@ class WordFormViewModel(
                 wordRepository.deleteWord(wordId)
                     .onSuccess {
                         _events.tryEmit(WordFormEvent.WordDeleted)
-                        _events.tryEmit(WordFormEvent.ShowMessage("Đã xóa từ"))
+                        _events.tryEmit(WordFormEvent.ShowMessage("Đã xóa từ."))
                         onSuccess()
                     }
                     .onFailure { err ->
                         _events.tryEmit(
-                            WordFormEvent.ShowMessage(err.message ?: "Không xóa được từ", isError = true),
+                            WordFormEvent.ShowMessage(err.message ?: "Không xóa được từ. Hãy thử lại sau.", isError = true),
                         )
                     }
             } finally {

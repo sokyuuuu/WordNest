@@ -43,7 +43,7 @@ class SearchViewModelTest : BaseDbTest() {
             tick++
             "2026-04-20T10:00:%02dZ".format(tick)
         }
-        deckRepo = DeckRepository(db.deckDao(), nowProvider, { "2026-04-20" })
+        deckRepo = DeckRepository(db.deckDao(), db, nowProvider, { "2026-04-20" })
         wordRepo = WordRepository(db.wordDao(), db.deckDao(), nowProvider, { "2026-04-20" })
 
         travelDeckId = deckRepo.createDeck(testUserId, "Du lịch").getOrThrow().deckId

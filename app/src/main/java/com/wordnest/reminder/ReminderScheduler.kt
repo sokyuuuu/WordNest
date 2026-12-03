@@ -18,12 +18,12 @@ object ReminderScheduler {
     private const val WORK_NAME = "daily_reminder"
     private const val CLOUD_FALLBACK_MINUTES = 6L
 
-    fun schedule(context: Context, userId: String, reminderTime: LocalTime, useCloud: Boolean) {
+    fun schedule(context: Context, userId: String, reminderTime: LocalTime, useCloud: Boolean, generation: Long? = null) {
         val fallbackMinutes = if (useCloud) CLOUD_FALLBACK_MINUTES else 0L
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             WORK_NAME,
             ExistingPeriodicWorkPolicy.UPDATE,
-            request(userId, reminderTime, fallbackMinutes).build(),
+            request(userId, reminderTime, fallbackMinutes, generation).build(),
         )
     }
 
@@ -33,18 +33,20 @@ object ReminderScheduler {
         userId: String,
         reminderTime: LocalTime,
         fallbackMinutes: Long,
+        generation: Long? = null,
     ) {
-        val update = request(userId, reminderTime, fallbackMinutes).setId(workId).build()
+        val update = request(userId, reminderTime, fallbackMinutes, generation).setId(workId).build()
         runInterruptible(Dispatchers.IO) { WorkManager.getInstance(context).updateWork(update).get() }
     }
 
-    private fun request(userId: String, reminderTime: LocalTime, fallbackMinutes: Long) =
+    private fun request(userId: String, reminderTime: LocalTime, fallbackMinutes: Long, generation: Long?) =
         PeriodicWorkRequestBuilder<ReminderWorker>(24, TimeUnit.HOURS)
             .setInputData(
                 workDataOf(
                     ReminderWorker.USER_ID to userId,
                     ReminderWorker.REMINDER_TIME to reminderTime.toString(),
                     ReminderWorker.LOCAL_DELAY_MINUTES to fallbackMinutes,
+                    ReminderWorker.SESSION_GENERATION to (generation ?: -1L),
                 ),
             )
             .setNextScheduleTimeOverride(

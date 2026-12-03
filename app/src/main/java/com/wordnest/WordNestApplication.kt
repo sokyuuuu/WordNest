@@ -6,11 +6,14 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 import com.wordnest.data.analytics.AnalyticsLogger
+import com.wordnest.data.study.SystemStudyClock
 import com.wordnest.di.AppContainer
 import com.wordnest.reminder.observeStudyReminders
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
@@ -32,16 +35,39 @@ class WordNestApplication : Application() {
             )
         }
         container = AppContainer(this)
+        (container.studyClock as? SystemStudyClock)?.registerSystemTimeReceiver(this)
         AnalyticsLogger.init(this)
         applicationScope.launch { container.appConfig.observeUpdates(this@WordNestApplication) }
         applicationScope.launch { observeStudyReminders(this@WordNestApplication, container) }
+        // Đối soát ngày học per-user từ Room study_history khi phiên sẵn sàng (T023 / FR-007), không ghi progress.
+        applicationScope.launch {
+            if (FirebaseApp.getApps(this@WordNestApplication).isEmpty()) return@launch
+            try {
+                container.activeSession.collectLatest { session ->
+                    val lease = session ?: return@collectLatest
+                    if (lease.uid.isNotBlank() && container.appSessionRepository.isCurrent(lease)) {
+                        try {
+                            container.studyDayRepository.reconcileStudyDays(lease.uid)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            Log.w("WordNestApplication", "Không đối soát được ngày học cho ${lease.uid}", error)
+                        }
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("WordNestApplication", "Không khởi động được đối soát ngày học", error)
+            }
+        }
         // Tắt seeder dữ liệu mẫu để app bắt đầu trống hoàn toàn
         // applicationScope.launch {
         //     container.seeder.seedIfEmpty()
         // }
         applicationScope.launch {
             runCatching {
-                container.syncManager.runAutoSync(container.authRepository.currentUserId)
+                container.syncManager.runAutoSync(container.activeSession)
             }.onFailure { Log.e("WordNestApplication", "Không khởi động được đồng bộ tự động", it) }
         }
     }

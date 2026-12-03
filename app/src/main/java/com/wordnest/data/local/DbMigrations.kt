@@ -113,5 +113,18 @@ object DbMigrations {
         }
     }
 
-    val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
+    /**
+     * v4 -> v5 (006 SRS):
+     * - Word: thêm cột ease_factor (REAL NOT NULL DEFAULT 2.5), bảo toàn toàn bộ nội dung,
+     *   tiến độ, lịch sử và trạng thái xóa mềm hiện có.
+     */
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "ALTER TABLE `Word` ADD COLUMN `ease_factor` REAL NOT NULL DEFAULT 2.5"
+            )
+        }
+    }
+
+    val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 }

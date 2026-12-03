@@ -191,6 +191,7 @@ class WordDaoTest : BaseDbTest() {
                 newWord(id = "w1", term = "a", status = WordStatus.EGG.storage, nextReviewAt = today),
                 newWord(id = "w2", term = "b", status = WordStatus.CHICK.storage, nextReviewAt = today),
                 newWord(id = "w3", term = "c", status = WordStatus.BIRD.storage, nextReviewAt = "2026-04-25")
+                    .copy(lastReviewedAt = "2026-04-20T08:00:00Z"),
             )
         )
 
@@ -319,5 +320,129 @@ class WordDaoTest : BaseDbTest() {
             assertEquals(listOf("dir\\file"), awaitItem().map { it.word.term })
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun insertNewWords_abortsOnPrimaryKeyConflict_withoutOverwritingOrLeavingPartialBatch() = runTest {
+        wordDao.insert(newWord(id = "w-existing", term = "original", meaning = "nghĩa gốc"))
+
+        var threwConstraint = false
+        try {
+            wordDao.insertNewWords(
+                listOf(
+                    newWord(id = "w-new-before", term = "fresh", meaning = "từ mới"),
+                    newWord(id = "w-existing", term = "overwritten", meaning = "bị đè"),
+                ),
+            )
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            threwConstraint = true
+        }
+
+        assertTrue("Expected SQLiteConstraintException on duplicate word PK", threwConstraint)
+        val kept = wordDao.getById("w-existing")
+        assertNotNull(kept)
+        assertEquals("original", kept!!.term)
+        assertEquals("nghĩa gốc", kept.meaning)
+        assertNull("Batch ABORT must roll back earlier word in same insertNewWords call", wordDao.getById("w-new-before"))
+    }
+
+    @Test
+    fun insertNewWords_abortsOnMissingDeckForeignKey() = runTest {
+        var threwConstraint = false
+        try {
+            wordDao.insertNewWords(
+                listOf(
+                    Word(
+                        wordId = "w-bad-fk",
+                        deckId = "missing-deck-id",
+                        term = "orphan",
+                        meaning = "mồ côi",
+                        createAt = "2026-04-20T10:00:00Z",
+                    ),
+                ),
+            )
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            threwConstraint = true
+        }
+
+        assertTrue("Expected FK constraint failure for missing Deck", threwConstraint)
+        assertNull(wordDao.getByIdIncludingDeleted("w-bad-fk"))
+    }
+
+    @Test
+    fun srsOwnershipAndSparseUpdate_onlyMutatesOwnedActiveWordAndKeepsContentIntact() = runTest {
+        db.userDao().insert(
+            com.wordnest.data.local.entity.User(
+                userId = "other-user",
+                email = "other@wordnest.local",
+                createAt = "2026-04-20T10:00:00Z",
+            ),
+        )
+        deckDao.insertAll(
+            listOf(
+                Deck("deck-other", "other-user", "Tổ khác", createAt = "2026-04-20T10:00:00Z"),
+                Deck("deck-del", testUserId, "Tổ xóa", createAt = "2026-04-20T10:00:00Z", deleted = true),
+            ),
+        )
+        wordDao.insertAll(
+            listOf(
+                newWord(id = "w-own", term = "nest", meaning = "tổ chim", example = "Keep example", note = "Keep note"),
+                Word("w-other", "deck-other", "bird", "chim", createAt = "2026-04-20T10:00:00Z"),
+                Word("w-del-deck", "deck-del", "egg", "trứng", createAt = "2026-04-20T10:00:00Z"),
+            ),
+        )
+
+        assertNotNull(wordDao.getActiveWordForUser("w-own", testUserId))
+        assertNotNull(wordDao.getActiveWordForUserInDeck("w-own", testUserId, deckId))
+        assertNull(wordDao.getActiveWordForUser("w-other", testUserId))
+        assertNull(wordDao.getActiveWordForUser("w-del-deck", testUserId))
+
+        // Cập nhật sparse trên từ không thuộc user -> 0 dòng bị ảnh hưởng
+        assertEquals(
+            0,
+            wordDao.updateSrsReviewProgress(
+                wordId = "w-other",
+                userId = testUserId,
+                status = WordStatus.BIRD.storage,
+                correctStreak = 5,
+                wrongCount = 0,
+                intervalDays = 38,
+                nextReviewAt = "2026-06-01",
+                lastReviewedAt = "2026-05-10T10:00:00Z",
+                easeFactor = 2.5,
+                updatedAt = "2026-05-10T10:00:00Z",
+            ),
+        )
+
+        // Cập nhật sparse trên từ hợp lệ -> sửa đủ 8 cột tiến độ + EF, giữ nguyên nội dung
+        assertEquals(
+            1,
+            wordDao.updateSrsReviewProgress(
+                wordId = "w-own",
+                userId = testUserId,
+                status = WordStatus.CHICK.storage,
+                correctStreak = 2,
+                wrongCount = 1,
+                intervalDays = 6,
+                nextReviewAt = "2026-05-16",
+                lastReviewedAt = "2026-05-10T10:00:00Z",
+                easeFactor = 1.96,
+                updatedAt = "2026-05-10T10:00:00Z",
+            ),
+        )
+
+        val updated = wordDao.getById("w-own")!!
+        assertEquals(WordStatus.CHICK.storage, updated.status)
+        assertEquals(2, updated.correctStreak)
+        assertEquals(1, updated.wrongCount)
+        assertEquals(6, updated.intervalDays)
+        assertEquals("2026-05-16", updated.nextReviewAt)
+        assertEquals("2026-05-10T10:00:00Z", updated.lastReviewedAt)
+        assertEquals(1.96, updated.easeFactor, 0.0001)
+        assertEquals("2026-05-10T10:00:00Z", updated.updatedAt)
+        assertEquals("nest", updated.term)
+        assertEquals("tổ chim", updated.meaning)
+        assertEquals("Keep example", updated.example)
+        assertEquals("Keep note", updated.note)
     }
 }

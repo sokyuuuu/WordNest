@@ -2,9 +2,135 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Mỗi người dùng chỉ đọc/ghi dữ liệu của chính mình (users/{uid}/...).
+    // Tài khoản quản trị được cấp custom claim `admin: true` qua Firebase Admin SDK.
+    function isAdmin() {
+      return request.auth != null && request.auth.token.admin == true;
+    }
+
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    // Hồ sơ người dùng (users/{uid}): người dùng đọc/ghi của chính họ; admin chỉ đọc ở giai đoạn đầu.
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if isOwner(uid);
+    }
+
+    // Mỗi người dùng chỉ đọc/ghi dữ liệu của chính mình (users/{uid}/...); admin chỉ đọc toàn bộ.
     match /users/{uid}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if isOwner(uid);
+    }
+
+    // Cho phép admin truy vấn collectionGroup('decks'), collectionGroup('words'), collectionGroup('history') (chỉ đọc).
+    match /{path=**}/decks/{deckId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/words/{wordId} {
+      allow read: if isAdmin();
+    }
+
+    match /{path=**}/history/{entryId} {
+      allow read: if isAdmin();
+    }
+
+    // Kho Tổ chính thức (004 <-> 005):
+    // - Admin (custom claim admin=true) đọc mọi bộ (kể cả ẩn/legacy để sửa) và ghi theo cấu trúc hợp lệ.
+    // - Người dùng đã xác thực Firebase (gồm anonymous có token) chỉ đọc bộ có visible == true.
+    // - Giới hạn tin cậy (R30): Rules kiểm cấu trúc cấp bộ, allowlist, bounds, count và timestamp;
+    //   kiểm tra chi tiết từng map từ thuộc công cụ admin tin cậy và DTO đọc ở 005.
+    function officialDeckAllowedKeys() {
+      return [
+        'name',
+        'description',
+        'category',
+        'icon',
+        'color',
+        'version',
+        'visible',
+        'order',
+        'wordCount',
+        'words',
+        'createdAt',
+        'updatedAt',
+        'createdBy',
+        'updatedBy'
+      ];
+    }
+
+    function isValidOfficialDeckEnvelope(data) {
+      return data.keys().hasAll(officialDeckAllowedKeys())
+        && data.keys().hasOnly(officialDeckAllowedKeys())
+        && data.name is string
+        && data.name.trim().size() >= 1
+        && data.name.size() <= 100
+        && data.description is string
+        && data.description.size() <= 500
+        && data.category in ['Cơ bản', 'IELTS', 'TOEIC', 'Chủ đề']
+        && data.icon in ['book', 'plane', 'globe', 'bulb', 'briefcase', 'school', 'code', 'music', 'favorite', 'star']
+        && data.color in ['mint', 'yellow', 'grey', 'pink', 'teal']
+        && data.version is string
+        && data.version.trim().size() >= 1
+        && data.version.size() <= 32
+        && data.visible is bool
+        && data.order is int
+        && data.order >= 0
+        && data.order <= 100000
+        && data.words is list
+        && data.words.size() <= 500
+        && data.wordCount is int
+        && data.wordCount >= 0
+        && data.wordCount <= 500
+        && data.wordCount == data.words.size()
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.updatedBy is string
+        && data.updatedBy == request.auth.uid;
+    }
+
+    function preservesOrInitializesOfficialDeckCreator() {
+      return (
+        ('createdAt' in resource.data)
+          ? (resource.data.createdAt is timestamp && request.resource.data.createdAt == resource.data.createdAt)
+          : (request.resource.data.createdAt == request.time)
+      ) && (
+        ('createdBy' in resource.data)
+          ? (resource.data.createdBy is string && resource.data.createdBy.size() >= 1 && request.resource.data.createdBy == resource.data.createdBy)
+          : (request.resource.data.createdBy == request.auth.uid)
+      );
+    }
+
+    match /officialDecks/{deckId} {
+      allow read: if isAdmin() || (request.auth != null && resource.data.visible == true);
+      allow create: if isAdmin()
+        && isValidOfficialDeckEnvelope(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAdmin()
+        && isValidOfficialDeckEnvelope(request.resource.data)
+        && preservesOrInitializesOfficialDeckCreator();
+      allow delete: if isAdmin();
+    }
+
+    // Chặn toàn bộ ghi subcollection dưới officialDecks (mảng words nhúng trong document Tổ).
+    // Lưu ý: rule OR toàn cục `/{path=**}/words/{wordId}` vẫn cấp quyền admin đọc collectionGroup.
+    match /officialDecks/{deckId}/{document=**} {
+      allow read: if false;
+      allow write: if false;
+    }
+
+    match /aiProxy/{document=**} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /aiProxyLogs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false;
     }
 
     match /reminderRegistrations/{uid}/reminderDevices/{deviceId} {

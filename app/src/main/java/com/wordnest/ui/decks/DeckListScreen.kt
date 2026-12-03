@@ -46,9 +46,9 @@ import com.wordnest.ui.decks.components.DeckCard
 import com.wordnest.ui.decks.components.EmptyState
 
 /**
- * Màn hình danh sách Tổ từ vựng (F03): thay thế màn giữ chỗ ở tab "Các Tủ".
+ * Màn hình danh sách Tổ từ vựng (F03): thay thế màn giữ chỗ ở tab "Các Tổ".
  * Hiển thị danh sách thẻ Tổ thật từ Room kèm thanh tiến độ [com.wordnest.ui.components.WnProgressBar],
- * trạng thái trống kèm nút "Tạo Tổ" và hộp thoại xác nhận xoá Tổ (F02).
+ * trạng thái trống kèm nút "Tạo Tổ" và hộp thoại xác nhận xóa Tổ (F02).
  */
 @Composable
 fun DeckListScreen(
@@ -88,7 +88,7 @@ fun DeckListScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Các Tủ của bạn",
+                        text = "Các Tổ của bạn",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground,
                     )
@@ -184,9 +184,9 @@ fun DeckListScreen(
     deckToDelete?.let { deck ->
         ConfirmDialog(
             title = "Xóa Tổ từ vựng?",
-            message = "Xoá Tổ \"${deck.nameDeck}\" sẽ xoá cả toàn bộ từ bên trong. Bạn có chắc muốn tiếp tục?",
+            message = "Xóa Tổ “${deck.nameDeck}”? Toàn bộ từ bên trong cũng sẽ bị xóa. Hành động này không thể hoàn tác.",
             confirmText = "Xóa",
-            dismissText = "Huỷ",
+            dismissText = "Hủy",
             onConfirm = {
                 viewModel.deleteDeck(deck.deckId)
                 deckToDelete = null

@@ -11,6 +11,8 @@ import com.wordnest.data.local.entity.Setting
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.User
 import com.wordnest.data.local.entity.Word
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -305,22 +307,23 @@ class FirestoreSyncManagerTest : BaseDbTest() {
     }
 
     @Test
-    fun `migrateFromGuestToUserAccount moves decks`() = runTest {
+    fun `typed guest import moves decks and settings without cloud upload before Ready`() = runTest {
         val guestId = "user_default"
         val newUserId = "new-user-123"
+        val sessions = kotlinx.coroutines.flow.MutableStateFlow<com.wordnest.data.auth.ReadySession?>(null)
+        val gatedSync = FirestoreSyncManager(
+            appContext = ApplicationProvider.getApplicationContext(),
+            database = db,
+            remote = mockRemote,
+            activeSession = sessions,
+            authenticatedUid = { newUserId },
+        )
+        val decisions = com.wordnest.data.auth.InMemoryGuestImportDecisionStore()
+        val importer = com.wordnest.data.repository.GuestDataImportRepository(db, decisions) { "2026-12-03T10:00:00Z" }
 
-        // Insert guest user first to satisfy FK
         runBlocking {
-            db.userDao().insert(User(
-                userId = guestId,
-                email = "guest@wordnest.app",
-                displayName = "Guest",
-                createAt = Instant.now().toString()
-            ))
-        }
-
-        // Insert guest data
-        runBlocking {
+            db.userDao().insertIfAbsent(User(userId = guestId, email = "guest@wordnest.app", displayName = "Guest", createAt = Instant.now().toString()))
+            importer.ensureAccount(newUserId, displayName = "User", email = "user@wordnest.app")
             db.deckDao().insert(Deck("deck-g1", guestId, "Tổ khách", updatedAt = Instant.now().toString(), createAt = Instant.now().toString()))
             db.deckDao().insert(Deck("deck-g2", guestId, "Tổ khách 2", updatedAt = Instant.now().toString(), createAt = Instant.now().toString()))
             db.settingDao().upsert(Setting(
@@ -332,10 +335,15 @@ class FirestoreSyncManagerTest : BaseDbTest() {
             ))
         }
 
-        // Migration
-        syncManager.migrateFromGuestToUserAccount(guestId, newUserId)
+        // Trước consent & Ready: Cloud sync bị chặn hoàn toàn.
+        assertFalse(gatedSync.syncWithCloud(newUserId))
+        Mockito.verify(mockRemote, Mockito.never()).uploadDecks(Mockito.anyString(), Mockito.anyList())
 
-        // Verify decks moved
+        // Gộp cục bộ qua GuestDataImportRepository sau khi lưu consent.
+        val plan = importer.prepare(newUserId, setOf(guestId))!!
+        decisions.saveIntent(plan.intent)
+        assertEquals(com.wordnest.data.repository.ImportResult.Committed, importer.apply(plan) { true })
+
         val deck1 = db.deckDao().getByIdIncludingDeleted("deck-g1")
         val deck2 = db.deckDao().getByIdIncludingDeleted("deck-g2")
         assertNotNull(deck1)
@@ -343,64 +351,40 @@ class FirestoreSyncManagerTest : BaseDbTest() {
         assertEquals(newUserId, deck1!!.userId)
         assertEquals(newUserId, deck2!!.userId)
 
-        // Verify setting migrated
         val setting = db.settingDao().getByUserId(newUserId)
         assertNotNull(setting)
         assertTrue(setting!!.darkMode)
         assertTrue(setting.reminderEnable)
         assertEquals("08:00", setting.reminderTime)
-
-        // Guest setting deleted
         assertNull(db.settingDao().getByUserId(guestId))
     }
 
     @Test
-    fun `migrateSetting keeps newer account setting`() = runTest {
+    fun `typed guest import keeps newer account setting via LWW`() = runTest {
         val guestId = "user_default"
         val newUserId = "new-user-123"
+        val decisions = com.wordnest.data.auth.InMemoryGuestImportDecisionStore()
+        val importer = com.wordnest.data.repository.GuestDataImportRepository(db, decisions) { "2026-12-03T10:00:00Z" }
 
-        // Insert both users first to satisfy FK
         runBlocking {
-            db.userDao().insert(User(
-                userId = guestId,
-                email = "guest@wordnest.app",
-                displayName = "Guest",
-                createAt = Instant.now().toString()
-            ))
-            db.userDao().insert(User(
-                userId = newUserId,
-                email = "user@wordnest.app",
-                displayName = "User",
-                createAt = Instant.now().toString()
-            ))
+            db.userDao().insertIfAbsent(User(userId = guestId, email = "guest@wordnest.app", displayName = "Guest", createAt = Instant.now().toString()))
+            db.userDao().insertIfAbsent(User(userId = newUserId, email = "user@wordnest.app", displayName = "User", createAt = Instant.now().toString()))
         }
 
-        val guestTime = "2026-01-01T00:00:00Z"
-        val accountTime = "2026-12-31T23:59:59Z" // newer
+        val guestTime = "2026-06-01T00:00:00Z"
+        val accountTime = "2026-12-31T23:59:59Z"
 
-        // Use runBlocking for suspend DAO calls
         runBlocking {
-            db.settingDao().upsert(Setting(
-                userId = guestId,
-                darkMode = true,
-                reminderEnable = true,
-                reminderTime = "07:00",
-                updatedAt = guestTime
-            ))
-            db.settingDao().upsert(Setting(
-                userId = newUserId,
-                darkMode = false,
-                reminderEnable = false,
-                reminderTime = "22:00",
-                updatedAt = accountTime
-            ))
+            db.settingDao().upsert(Setting(userId = guestId, darkMode = true, reminderEnable = true, reminderTime = "07:00", updatedAt = guestTime))
+            db.settingDao().upsert(Setting(userId = newUserId, darkMode = false, reminderEnable = false, reminderTime = "22:00", updatedAt = accountTime))
         }
 
-        syncManager.migrateFromGuestToUserAccount(guestId, newUserId)
+        val plan = importer.prepare(newUserId, setOf(guestId))!!
+        decisions.saveIntent(plan.intent)
+        assertEquals(com.wordnest.data.repository.ImportResult.Committed, importer.apply(plan) { true })
 
         val setting = db.settingDao().getByUserId(newUserId)
         assertNotNull(setting)
-        // Account setting newer, should keep account values
         assertFalse(setting!!.darkMode)
         assertFalse(setting.reminderEnable)
         assertEquals("22:00", setting.reminderTime)
@@ -408,52 +392,31 @@ class FirestoreSyncManagerTest : BaseDbTest() {
     }
 
     @Test
-    fun `migrateSetting uses guest when guest newer`() = runTest {
+    fun `typed guest import uses guest setting when guest timestamp is newer`() = runTest {
         val guestId = "user_default"
         val newUserId = "new-user-123"
+        val decisions = com.wordnest.data.auth.InMemoryGuestImportDecisionStore()
+        val importer = com.wordnest.data.repository.GuestDataImportRepository(db, decisions) { "2026-12-03T10:00:00Z" }
 
-        // Insert both users first to satisfy FK
         runBlocking {
-            db.userDao().insert(User(
-                userId = guestId,
-                email = "guest@wordnest.app",
-                displayName = "Guest",
-                createAt = Instant.now().toString()
-            ))
-            db.userDao().insert(User(
-                userId = newUserId,
-                email = "user@wordnest.app",
-                displayName = "User",
-                createAt = Instant.now().toString()
-            ))
+            db.userDao().insertIfAbsent(User(userId = guestId, email = "guest@wordnest.app", displayName = "Guest", createAt = Instant.now().toString()))
+            db.userDao().insertIfAbsent(User(userId = newUserId, email = "user@wordnest.app", displayName = "User", createAt = Instant.now().toString()))
         }
 
-        val guestTime = "2026-12-31T23:59:59Z" // newer
+        val guestTime = "2026-12-31T23:59:59Z"
         val accountTime = "2026-01-01T00:00:00Z"
 
-        // Use runBlocking for suspend DAO calls
         runBlocking {
-            db.settingDao().upsert(Setting(
-                userId = guestId,
-                darkMode = true,
-                reminderEnable = true,
-                reminderTime = "07:00",
-                updatedAt = guestTime
-            ))
-            db.settingDao().upsert(Setting(
-                userId = newUserId,
-                darkMode = false,
-                reminderEnable = false,
-                reminderTime = "22:00",
-                updatedAt = accountTime
-            ))
+            db.settingDao().upsert(Setting(userId = guestId, darkMode = true, reminderEnable = true, reminderTime = "07:00", updatedAt = guestTime))
+            db.settingDao().upsert(Setting(userId = newUserId, darkMode = false, reminderEnable = false, reminderTime = "22:00", updatedAt = accountTime))
         }
 
-        syncManager.migrateFromGuestToUserAccount(guestId, newUserId)
+        val plan = importer.prepare(newUserId, setOf(guestId))!!
+        decisions.saveIntent(plan.intent)
+        assertEquals(com.wordnest.data.repository.ImportResult.Committed, importer.apply(plan) { true })
 
         val setting = db.settingDao().getByUserId(newUserId)
         assertNotNull(setting)
-        // Guest newer, should use guest values
         assertTrue(setting!!.darkMode)
         assertTrue(setting.reminderEnable)
         assertEquals("07:00", setting.reminderTime)
@@ -515,5 +478,307 @@ class FirestoreSyncManagerTest : BaseDbTest() {
             ArgumentMatchers.anyString(),
             ArgumentMatchers.anyList()
         )
+    }
+
+    @Test
+    fun `cloned preset deck triggers auto sync push of deck and all words without history, and survives upload error on reconnect`() = runBlocking {
+        val userId = uniqueTestUserId
+        val sessions = kotlinx.coroutines.flow.MutableStateFlow<com.wordnest.data.auth.ReadySession?>(
+            com.wordnest.data.auth.ReadySession(userId, 1L),
+        )
+        val connectivity = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+        val uploadedDecks = mutableMapOf<String, Deck>()
+        val uploadedWords = mutableMapOf<String, Word>()
+        val uploadedHistory = mutableListOf<StudyHistory>()
+        var failNextUpload = true
+
+        val fakeRemote = object : SyncRemoteDataSource {
+            override suspend fun fetchDecks(userId: String): List<Deck> = uploadedDecks.values.toList()
+            override suspend fun fetchWords(userId: String): List<Word> = uploadedWords.values.toList()
+            override suspend fun fetchStudyHistory(userId: String): List<StudyHistory> = uploadedHistory.toList()
+            override suspend fun fetchSetting(userId: String): Setting? = null
+            override fun observeRemoteChanges(userId: String) = kotlinx.coroutines.flow.emptyFlow<Unit>()
+            override suspend fun uploadDecks(userId: String, decks: List<Deck>) {
+                if (failNextUpload) throw RuntimeException("Simulated upload failure")
+                decks.forEach { uploadedDecks[it.deckId] = it }
+            }
+            override suspend fun uploadWords(userId: String, words: List<Word>) {
+                if (failNextUpload) throw RuntimeException("Simulated upload failure")
+                words.forEach { uploadedWords[it.wordId] = it }
+            }
+            override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
+                uploadedHistory.addAll(entries)
+            }
+            override suspend fun uploadSetting(userId: String, setting: Setting) = Unit
+        }
+
+        val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val autoSyncManager = FirestoreSyncManager(
+            appContext = appContext,
+            database = db,
+            remote = fakeRemote,
+            pushDebounceMs = 50L,
+            pullDebounceMs = 50L,
+            activeSession = sessions,
+            authenticatedUid = { userId },
+        )
+
+        val cloner = com.wordnest.data.repository.PresetDeckCloneRepository(
+            database = db,
+            sessionValidator = com.wordnest.data.repository.CloneSessionValidator { uid, epoch ->
+                sessions.value?.uid == uid && sessions.value?.generation == epoch
+            },
+        )
+        val travelPreset = com.wordnest.data.seed.BundledOfficialDeckCatalog.catalogDecks().first { it.name == "Du lịch" }
+        val req = cloner.buildRequest(
+            snapshot = travelPreset,
+            requestedName = "Du lịch",
+            userId = userId,
+            authEpoch = 1L,
+            confirmedAt = Instant.parse("2026-12-03T10:00:00Z"),
+            zoneId = java.time.ZoneOffset.UTC,
+        )
+
+        val autoSyncJob = launch(Dispatchers.Default) {
+            autoSyncManager.runAutoSync(sessions, connectivity)
+        }
+        try {
+            // 1. Clone khi đang offline -> lưu local đủ 10 từ ngay lập tức
+            val createdId = (cloner.clone(req) as com.wordnest.data.repository.CloneResult.Created).deckId
+            assertNotNull(db.deckDao().getById(createdId))
+            assertEquals(10, db.wordDao().getWordsByDeck(createdId).size)
+            assertTrue(uploadedDecks.isEmpty())
+
+            // 2. Mạng mở lại nhưng upload lỗi -> dữ liệu local vẫn còn đủ 10 từ
+            connectivity.value = true
+            awaitCondition { autoSyncManager.syncError.value }
+            assertNotNull(db.deckDao().getById(createdId))
+            assertEquals(10, db.wordDao().getWordsByDeck(createdId).size)
+            assertTrue(uploadedDecks.isEmpty())
+
+            // 3. Mạng ổn định và reconnect -> đẩy đủ Tổ + 10 từ lên users/{uid}/decks & words, 0 history
+            failNextUpload = false
+            connectivity.value = false
+            awaitCondition { autoSyncManager.isOffline.value }
+            connectivity.value = true
+            awaitCondition { uploadedDecks.containsKey(createdId) && uploadedWords.size == 10 }
+
+            assertEquals("Du lịch", uploadedDecks[createdId]?.nameDeck)
+            assertEquals(userId, uploadedDecks[createdId]?.userId)
+            assertTrue(uploadedWords.values.all { it.deckId == createdId && it.status == "egg" })
+            assertTrue(uploadedHistory.isEmpty())
+        } finally {
+            autoSyncJob.cancel()
+        }
+    }
+
+    @Test
+    fun `guest cloned preset deck never uploads when admission gate is closed`() = runBlocking {
+        val sessions = kotlinx.coroutines.flow.MutableStateFlow<com.wordnest.data.auth.ReadySession?>(null)
+        val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val gatedManager = FirestoreSyncManager(
+            appContext = appContext,
+            database = db,
+            remote = mockRemote,
+            activeSession = sessions,
+            authenticatedUid = { null },
+        )
+        val cloner = com.wordnest.data.repository.PresetDeckCloneRepository(
+            database = db,
+            sessionValidator = com.wordnest.data.repository.CloneSessionValidator { uid, _ ->
+                uid == com.wordnest.util.Constants.DEFAULT_USER_ID
+            },
+        )
+        val travelPreset = com.wordnest.data.seed.BundledOfficialDeckCatalog.catalogDecks().first { it.name == "Du lịch" }
+        val req = cloner.buildRequest(
+            snapshot = travelPreset,
+            requestedName = "Du lịch khách",
+            userId = com.wordnest.util.Constants.DEFAULT_USER_ID,
+            authEpoch = 1L,
+            confirmedAt = Instant.parse("2026-12-03T10:00:00Z"),
+            zoneId = java.time.ZoneOffset.UTC,
+        )
+
+        val createdId = (cloner.clone(req) as com.wordnest.data.repository.CloneResult.Created).deckId
+        assertEquals(10, db.wordDao().getWordsByDeck(createdId).size)
+        assertFalse(gatedManager.syncWithCloud(com.wordnest.util.Constants.DEFAULT_USER_ID))
+        Mockito.verify(mockRemote, Mockito.never()).uploadDecks(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
+        Mockito.verify(mockRemote, Mockito.never()).uploadWords(ArgumentMatchers.anyString(), ArgumentMatchers.anyList())
+    }
+
+    @Test
+    fun `srs offline review syncs easeFactor and deterministic entryId on reconnect and preserves LWW`() = runBlocking {
+        val userId = uniqueTestUserId
+        val uploadedWords = mutableMapOf<String, Word>()
+        val uploadedHistory = mutableMapOf<String, StudyHistory>()
+
+        val fakeRemote = object : SyncRemoteDataSource {
+            var remoteWords: List<Word> = emptyList()
+            var remoteHistory: List<StudyHistory> = emptyList()
+            override suspend fun fetchDecks(userId: String): List<Deck> = emptyList()
+            override suspend fun fetchWords(userId: String): List<Word> = remoteWords
+            override suspend fun fetchStudyHistory(userId: String): List<StudyHistory> = remoteHistory
+            override suspend fun fetchSetting(userId: String): Setting? = null
+            override fun observeRemoteChanges(userId: String): kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow()
+            override suspend fun uploadDecks(userId: String, decks: List<Deck>) = Unit
+            override suspend fun uploadWords(userId: String, words: List<Word>) {
+                words.forEach { uploadedWords[it.wordId] = it }
+            }
+            override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
+                entries.forEach { uploadedHistory[it.entryId] = it }
+            }
+            override suspend fun uploadSetting(userId: String, setting: Setting) = Unit
+        }
+
+        val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val manager = FirestoreSyncManager(appContext = appContext, database = db, remote = fakeRemote)
+
+        insertDeck(userId, "d-srs", "Tổ SRS", "2026-05-01T08:00:00Z")
+        db.wordDao().insert(
+            Word(
+                wordId = "w-srs-1",
+                deckId = "d-srs",
+                term = "eagle",
+                meaning = "đại bàng",
+                status = "bird",
+                correctStreak = 4,
+                wrongCount = 1,
+                intervalDays = 21,
+                nextReviewAt = "2026-05-10",
+                lastReviewedAt = "2026-04-19T08:00:00Z",
+                createAt = "2026-04-01T08:00:00Z",
+                updatedAt = "2026-04-19T08:00:00Z",
+                easeFactor = 2.5,
+            ),
+        )
+
+        // 1. Chấm câu sai ngoại tuyến qua StudyReviewRepository -> lưu cục bộ EF 1.96 + entryId xác định
+        val reviewRepo = com.wordnest.data.repository.StudyReviewRepository(db)
+        val answer = com.wordnest.data.study.ReviewAnswer(
+            sessionId = "offline-sess-1",
+            wordId = "w-srs-1",
+            mode = com.wordnest.data.study.StudySessionMode.FLASHCARD,
+            result = com.wordnest.data.study.AnswerOutcome.WRONG,
+            reviewedAt = Instant.parse("2026-05-10T10:00:00Z"),
+            today = java.time.LocalDate.of(2026, 5, 10),
+            zoneId = java.time.ZoneOffset.UTC,
+            userId = userId,
+        )
+        val commit = reviewRepo.recordAnswer(answer)
+        assertTrue(commit is com.wordnest.data.study.ReviewCommitResult.Committed)
+
+        // 2. Online trở lại -> sync đẩy đủ tiến độ SRS + easeFactor 1.96 + đúng entryId xác định
+        assertTrue(manager.syncWithCloud(userId))
+        val pushedWord = uploadedWords["w-srs-1"]
+        assertNotNull(pushedWord)
+        assertEquals("chick", pushedWord!!.status)
+        assertEquals(0, pushedWord.correctStreak)
+        assertEquals(2, pushedWord.wrongCount)
+        assertEquals(1, pushedWord.intervalDays)
+        assertEquals("2026-05-11", pushedWord.nextReviewAt)
+        assertEquals(1.96, pushedWord.easeFactor, 0.0001)
+        assertTrue(uploadedHistory.containsKey(answer.entryId))
+
+        // 3. Pull lại cùng entryId từ Cloud không sinh trùng lịch sử
+        fakeRemote.remoteHistory = listOf(uploadedHistory[answer.entryId]!!)
+        assertTrue(manager.pullChangesFromCloud(userId))
+        assertEquals(1, db.studyHistoryDao().getAllHistoryByUser(userId).size)
+
+        // 4. Client cũ (thiếu easeFactor) ghi bản mới hơn lên Cloud -> decoder chuẩn hóa EF = 2.5 và LWW áp vào Room
+        val legacyDecoded = FirestoreSrsMapper.decodeWord(
+            docId = "w-srs-1",
+            data = mapOf(
+                "wordId" to "w-srs-1",
+                "deckId" to "d-srs",
+                "term" to "eagle",
+                "meaning" to "đại bàng",
+                "status" to "chick",
+                "correctStreak" to 1L,
+                "wrongCount" to 2L,
+                "intervalDays" to 1L,
+                "nextReviewAt" to "2026-05-12",
+                "lastReviewedAt" to "2026-05-11T09:00:00Z",
+                "createAt" to "2026-04-01T08:00:00Z",
+                "updatedAt" to "2026-05-11T09:00:00Z",
+                "deleted" to false,
+            ),
+        )!!
+        assertEquals(2.5, legacyDecoded.easeFactor, 0.0001)
+        fakeRemote.remoteWords = listOf(legacyDecoded)
+        assertTrue(manager.pullChangesFromCloud(userId))
+
+        val merged = db.wordDao().getById("w-srs-1")!!
+        assertEquals("2026-05-12", merged.nextReviewAt)
+        assertEquals(1, merged.correctStreak)
+        assertEquals(2.5, merged.easeFactor, 0.0001)
+    }
+
+    @Test
+    fun `runInBackground cancels active work on A to null and offline pauses sync without error`() = runBlocking {
+        val uidA = uniqueTestUserId
+        val uidB = "user-b-sync-switch"
+        db.userDao().insertIfAbsent(User(userId = uidB, email = "b-sync@example.com", createAt = Instant.now().toString()))
+        val sessions = kotlinx.coroutines.flow.MutableStateFlow<com.wordnest.data.auth.ReadySession?>(
+            com.wordnest.data.auth.ReadySession(uidA, 1L),
+        )
+        val sdkUid = java.util.concurrent.atomic.AtomicReference(uidA)
+        val online = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        val fetchesByUser = java.util.concurrent.ConcurrentHashMap<String, Int>()
+        val remote = object : SyncRemoteDataSource {
+            override suspend fun fetchDecks(userId: String): List<Deck> {
+                fetchesByUser.merge(userId, 1, Int::plus)
+                return emptyList()
+            }
+            override suspend fun fetchWords(userId: String) = emptyList<Word>()
+            override suspend fun fetchStudyHistory(userId: String) = emptyList<StudyHistory>()
+            override suspend fun fetchSetting(userId: String): Setting? = null
+            override fun observeRemoteChanges(userId: String) = kotlinx.coroutines.flow.emptyFlow<Unit>()
+            override suspend fun uploadDecks(userId: String, decks: List<Deck>) = Unit
+            override suspend fun uploadWords(userId: String, words: List<Word>) = Unit
+            override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) = Unit
+            override suspend fun uploadSetting(userId: String, setting: Setting) = Unit
+        }
+        val manager = FirestoreSyncManager(
+            appContext = ApplicationProvider.getApplicationContext(),
+            database = db,
+            remote = remote,
+            pushDebounceMs = 0L,
+            pullDebounceMs = 0L,
+            activeSession = sessions,
+            authenticatedUid = { sdkUid.get() },
+        )
+
+        val autoSyncJob = launch(Dispatchers.Default) { manager.runAutoSync(sessions, online) }
+        try {
+            // Ngoại tuyến: đánh dấu isOffline=true, không đẩy/kéo Cloud và không báo lỗi sync.
+            awaitCondition { manager.isOffline.value }
+            assertEquals(0, fetchesByUser[uidA] ?: 0)
+            assertFalse(manager.syncError.value)
+
+            // Tác vụ chủ động qua runInBackground bị hủy ngay khi A -> null.
+            manager.runInBackground {
+                started.set(true)
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    cancelled.set(true)
+                }
+            }
+            awaitCondition { started.get() }
+            sessions.value = null
+            awaitCondition { cancelled.get() }
+
+            // Online trở lại với tài khoản B (generation mới): đồng bộ chỉ chạy cho B.
+            sdkUid.set(uidB)
+            online.value = true
+            sessions.value = com.wordnest.data.auth.ReadySession(uidB, 2L)
+            awaitCondition { (fetchesByUser[uidB] ?: 0) >= 1 }
+            assertEquals(0, fetchesByUser[uidA] ?: 0)
+        } finally {
+            autoSyncJob.cancel()
+        }
     }
 }

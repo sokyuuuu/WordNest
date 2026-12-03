@@ -63,16 +63,20 @@ class FirestoreRemoteDataSource(
 
     override suspend fun fetchWords(userId: String): List<Word> =
         userDocument(userId).collection("words").get(Source.SERVER).await().documents.mapNotNull { doc ->
-            runCatching { doc.toObject(Word::class.java) }
-                .onFailure { Log.e(TAG, "Bỏ qua word lỗi ${doc.id}", it) }
-                .getOrNull()
+            FirestoreSrsMapper.decodeWord(
+                docId = doc.id,
+                data = doc.data.orEmpty(),
+                onDiagnostic = { code -> Log.w(TAG, "Chuẩn hóa/bỏ qua word remote: $code") },
+            )
         }
 
     override suspend fun fetchStudyHistory(userId: String): List<StudyHistory> =
         userDocument(userId).collection("history").get(Source.SERVER).await().documents.mapNotNull { doc ->
-            runCatching { doc.toObject(StudyHistory::class.java) }
-                .onFailure { Log.e(TAG, "Bỏ qua history lỗi ${doc.id}", it) }
-                .getOrNull()
+            FirestoreSrsMapper.decodeStudyHistory(
+                docId = doc.id,
+                data = doc.data.orEmpty(),
+                onDiagnostic = { code -> Log.w(TAG, "Bỏ qua history remote: $code") },
+            )
         }
 
     override suspend fun fetchSetting(userId: String): Setting? {
@@ -126,13 +130,18 @@ class FirestoreRemoteDataSource(
 
     override suspend fun uploadWords(userId: String, words: List<Word>) {
         val collection = userDocument(userId).collection("words")
-        uploadVersioned(words, { collection.document(it.wordId) }, Word::updatedAt)
+        uploadVersioned(
+            records = words,
+            documentFor = { collection.document(it.wordId) },
+            updatedAt = Word::updatedAt,
+            payloadFor = FirestoreSrsMapper::encodeWord,
+        )
     }
 
     override suspend fun uploadStudyHistory(userId: String, entries: List<StudyHistory>) {
         val collection = userDocument(userId).collection("history")
         for (entry in entries) {
-            collection.document(entry.entryId).set(entry).await()
+            collection.document(entry.entryId).set(FirestoreSrsMapper.encodeStudyHistory(entry)).await()
         }
     }
 
@@ -145,6 +154,7 @@ class FirestoreRemoteDataSource(
         records: List<T>,
         documentFor: (T) -> DocumentReference,
         updatedAt: (T) -> String,
+        payloadFor: (T) -> Any = { it },
     ) {
         for (chunk in records.chunked(100)) {
             val accepted = db.runTransaction { transaction ->
@@ -159,12 +169,12 @@ class FirestoreRemoteDataSource(
                     }
                     // Equal versions already reached the server, e.g. after a cancelled sync.
                     if (version == null || isRemoteNewer(updatedAt(record), version)) {
-                        document to record
+                        document to payloadFor(record)
                     } else {
                         null
                     }
                 }
-                pending.forEach { (document, record) -> transaction.set(document, record) }
+                pending.forEach { (document, payload) -> transaction.set(document, payload) }
                 true
             }.await()
             if (!accepted) throw RemoteVersionChangedException()

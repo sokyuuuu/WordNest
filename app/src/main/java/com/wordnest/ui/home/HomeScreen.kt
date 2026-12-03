@@ -17,12 +17,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.wordnest.ui.LocalWordNestConfig
@@ -34,24 +39,37 @@ import com.wordnest.util.WordStatus
 import com.wordnest.viewmodel.HomeViewModel
 
 /**
- * Trang chủ (Figma: "Trang chủ" — NOI1 / F15):
- * - Lời chào, huy hiệu số ngày ấp, thẻ "Hôm nay cần ôn" theo dữ liệu Room thật.
- * - Mục "Các Tủ của bạn" hiển thị tối đa 2 Tổ thật mới nhất (hoặc lời mời tạo Tổ khi chưa có Tổ)
- *   và nút "Xem tất cả" chuyển sang tab Các Tủ.
- * - Thống kê "Đàn chim" dùng chung huy hiệu [WordStatus.emoji] với tab Các Tủ.
+ * Trang chủ (Figma: "Trang chủ" — NOI1 / F15 / 006 SRS):
+ * - Lời chào, huy hiệu số ngày ấp, thẻ "Cần học hôm nay" đồng nhất bảng chân trị SRS.
+ * - Tự làm mới ngày địa phương khi trở lại màn hình (qua nửa đêm / đổi múi giờ — FR-015).
+ * - Mục "Các Tổ của bạn" hiển thị tối đa 2 Tổ thật mới nhất và thống kê "Đàn chim".
  */
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel = viewModel(),
     onStudyClick: () -> Unit = {},
+    onFreeReviewClick: () -> Unit = onStudyClick,
     onSeeAllDecks: () -> Unit = {},
     onOpenDeck: (String) -> Unit = {},
     onCreateDeck: () -> Unit = {},
-    userName: String? = null, // null = chưa đăng nhập
+    userName: String? = null,
 ) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshDay()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val config = LocalWordNestConfig.current
     val eggDay by viewModel.eggDay.collectAsStateWithLifecycle()
     val dueCount by viewModel.dueCount.collectAsStateWithLifecycle()
+    val totalWordCount by viewModel.totalWordCount.collectAsStateWithLifecycle()
+    val mixedSummary by viewModel.mixedReviewSummary.collectAsStateWithLifecycle()
     val flockCounts by viewModel.flockCounts.collectAsStateWithLifecycle()
     val topDecks by viewModel.topDecks.collectAsStateWithLifecycle()
     val hasDecks by viewModel.hasDecks.collectAsStateWithLifecycle()
@@ -94,11 +112,14 @@ fun HomeScreen(
             )
         }
 
-        // Thẻ "Hôm nay cần ôn"
+        // Thẻ "Cần học hôm nay" (đồng bộ cùng định nghĩa SRS với từng Tổ & bộ lập phiên)
         WnCard(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Text(
-                    text = "Hôm nay cần ôn",
+                    text = "Cần học hôm nay",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
@@ -107,18 +128,57 @@ fun HomeScreen(
                     style = MaterialTheme.typography.displayMedium,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                Spacer(Modifier.height(4.dp))
-                WnPrimaryButton(text = "Bắt đầu học", onClick = onStudyClick)
+                when {
+                    totalWordCount == 0 -> {
+                        Text(
+                            text = "Chưa có từ vựng nào. Hãy thêm từ vào Tổ để bắt đầu hành trình học nhé!",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        WnPrimaryButton(
+                            text = if (hasDecks) "Mở Các Tổ" else "Tạo Tổ mới",
+                            onClick = if (hasDecks) onSeeAllDecks else onCreateDeck,
+                        )
+                    }
+
+                    else -> {
+                        val sessionSummaryText = when {
+                            mixedSummary.hasInProgress ->
+                                "Đang học dở: ${mixedSummary.inProgressAnsweredCount}/${mixedSummary.inProgressTotalCount} câu (còn ${mixedSummary.inProgressRemainingCount} câu). Bấm Bắt đầu học để tiếp tục."
+                            mixedSummary.hasPendingRetry ->
+                                "Cần ôn lại ${mixedSummary.pendingRetryCount} từ làm sai (đạt trên 70% để mở phiên từ mới)."
+                            dueCount == 0 ->
+                                "Đã xong từ đến hạn hôm nay • Phiên ôn củng cố: ${mixedSummary.nextSessionWordCount} từ (Trắc nghiệm & Điền từ theo SRS)."
+                            else ->
+                                "Phiên học này: ${mixedSummary.nextSessionWordCount} từ • Trộn Trắc nghiệm & Điền từ theo SRS (đạt trên 70% để mở phiên mới)."
+                        }
+                        Text(
+                            text = sessionSummaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("home_mixed_summary_text"),
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        WnPrimaryButton(
+                            text = "Bắt đầu học",
+                            onClick = onStudyClick,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_start_study_button"),
+                        )
+                    }
+                }
             }
         }
 
-        // Các Tủ của bạn (dữ liệu Room thật — NOI1)
+        // Các Tổ của bạn (dữ liệu Room thật — NOI1)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Các Tủ của bạn",
+                text = "Các Tổ của bạn",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.weight(1f),
@@ -171,9 +231,16 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${deckWithStats.wordCount} từ",
+                                text = buildString {
+                                    append("${deckWithStats.wordCount} từ")
+                                    if (deckWithStats.dueCount > 0) {
+                                        append(" • ${deckWithStats.dueCount} cần học")
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -181,7 +248,7 @@ fun HomeScreen(
             }
         }
 
-        // Đàn chim (dùng chung WordStatus.emoji với tab Các Tủ)
+        // Đàn chim (dùng chung WordStatus.emoji với tab Các Tổ)
         Text(
             text = "Đàn chim",
             style = MaterialTheme.typography.titleMedium,

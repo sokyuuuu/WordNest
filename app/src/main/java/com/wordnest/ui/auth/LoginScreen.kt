@@ -1,261 +1,242 @@
 package com.wordnest.ui.auth
 
-import android.content.Intent
-import android.provider.Settings
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
-import androidx.credentials.CredentialManager
-import androidx.credentials.exceptions.GetCredentialException
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.wordnest.BuildConfig
+import com.wordnest.data.auth.AuthProvider
 import com.wordnest.data.auth.AuthRepository
+import com.wordnest.data.auth.SessionAdmission
 import com.wordnest.ui.components.WnGhostButton
-import com.wordnest.ui.components.WnHeader
-import com.wordnest.ui.components.WnPrimaryButton
-import com.wordnest.viewmodel.AuthViewModel
-import com.wordnest.viewmodel.LoginUiState
+import com.wordnest.ui.components.WordNestBrand
+import com.wordnest.ui.theme.WordNestTheme
+import com.wordnest.viewmodel.StartupViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/**
- * Màn Đăng nhập (FB2): giải thích lợi ích, nút Google (Credential Manager) và
- * lựa chọn dùng không tài khoản. Restyle theo bộ tokens Figma sẵn có.
- *
- * Chế độ khách = nút "Tiếp tục không tài khoản" — app vẫn dùng được đầy đủ,
- * chỉ là dữ liệu chưa đồng bộ lên Firestore (FB3).
- */
+/** Provider picker is launched only by a user action; it never navigates into content. */
 @Composable
 fun LoginScreen(
-    onExit: () -> Unit,
-    viewModel: AuthViewModel = viewModel(),
+    viewModel: StartupViewModel,
+    state: SessionAdmission,
+    googleSignInAction: ((Long) -> Unit)? = null,
+    webClientIdProvider: (() -> String?)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val user by viewModel.user.collectAsStateWithLifecycle()
-    val loginState by viewModel.loginState.collectAsStateWithLifecycle()
-    val showMigrationPrompt by viewModel.showMigrationPrompt.collectAsStateWithLifecycle()
-
-    // Web client ID chỉ có khi json Firebase chứa OAuth client web (SHA-1 đã đăng ký).
-    val webClientId = remember(context) { AuthRepository.findWebClientId(context) }
-    val googleReady = webClientId != null
-
-    // Cờ "máy chưa có tài khoản Google" → hiện hộp thoại mời thêm tài khoản.
-    val needGoogleAccount by viewModel.needGoogleAccount.collectAsStateWithLifecycle()
-
-    // Đăng nhập thành công → CHỈ navigate khi KHÔNG có migration prompt.
-    // Nếu có prompt, chờ user chọn xong (confirm/decline) thì ViewModel sẽ tự set user và navigate.
-    LaunchedEffect(user, showMigrationPrompt, loginState) {
-        if (user != null && !showMigrationPrompt && loginState == LoginUiState.Idle) onExit()
+    var configCheckTick by remember { mutableIntStateOf(0) }
+    val webClientId = remember(context, configCheckTick, webClientIdProvider) {
+        if (webClientIdProvider != null) webClientIdProvider() else AuthRepository.findWebClientId(context)
     }
-
-    // Hộp thoại giống Duolingo: mời người dùng thêm tài khoản Google vào máy.
-    if (needGoogleAccount) {
-        AlertDialog(
-            onDismissRequest = viewModel::consumeNeedGoogleAccount,
-            shape = RoundedCornerShape(20.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onBackground,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Thêm tài khoản Google") },
-            text = {
-                Text(
-                    "Máy chưa có tài khoản Google nào. Thêm tài khoản trong Cài đặt " +
-                        "hệ thống để đăng nhập bằng Google.",
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.consumeNeedGoogleAccount()
-                    // Mở thẳng màn hình thêm tài khoản Google của hệ thống.
-                    val intent = Intent(Settings.ACTION_ADD_ACCOUNT).apply {
-                        putExtra(Settings.EXTRA_ACCOUNT_TYPES, arrayOf("com.google"))
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    runCatching { context.startActivity(intent) }
-                }) { Text("Thêm tài khoản") }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::consumeNeedGoogleAccount) { Text("Để sau") }
-            },
-        )
-    }
-
-    // Hộp thoại hỏi gộp dữ liệu khách vào tài khoản vừa đăng nhập.
-    if (showMigrationPrompt) {
-        AlertDialog(
-            onDismissRequest = viewModel::declineMigration,
-            shape = RoundedCornerShape(20.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            titleContentColor = MaterialTheme.colorScheme.onBackground,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Đồng bộ dữ liệu hiện tại?") },
-            text = {
-                Text(
-                    "Bạn đã tạo một số bộ thẻ khi chưa đăng nhập. Bạn có muốn đưa chúng vào " +
-                        "tài khoản này để dùng trên nhiều thiết bị không?"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = viewModel::confirmMigration) {
-                    Text(
-                        text = "Có, gộp vào tài khoản",
-                        color = MaterialTheme.colorScheme.secondary,
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::declineMigration) {
-                    Text(
-                        text = "Không, để riêng",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-        )
-    }
-
-    // Gọi hộp thoại chọn tài khoản Google; idToken trả về đưa cho ViewModel đổi thành
-    // phiên Firebase. Người dùng hủy hộp thoại thì trở về trạng thái bình thường.
-    fun startGoogleSignIn() {
-        val clientId = webClientId ?: return
-        if (!viewModel.beginSignIn()) return
-        scope.launch {
-            try {
-                val googleIdOption = GetGoogleIdOption.Builder()
-                    .setServerClientId(clientId)
-                    // false = hiện mọi tài khoản Google trên máy + cho phép "Thêm tài khoản khác"
-                    .setFilterByAuthorizedAccounts(false)
-                    .setAutoSelectEnabled(false)
-                    .build()
-                val request = GetCredentialRequest.Builder()
-                    .addCredentialOption(googleIdOption)
-                    .build()
-                val result = CredentialManager.create(context).getCredential(context, request)
-                val idToken = (result.credential as? CustomCredential)
-                    ?.takeIf { it.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL }
-                    ?.let { GoogleIdTokenCredential.createFrom(it.data).idToken }
-                if (idToken != null) {
-                    viewModel.signInWithGoogleIdToken(idToken)
-                } else {
-                    viewModel.onCredentialInvalid()
-                }
-            } catch (e: GetCredentialException) {
-                viewModel.onCredentialCancelledOrFailed(e)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                viewModel.onCredentialInvalid()
+    val busy = state is SessionAdmission.Authenticating
+    LoginScreenContent(
+        busy = busy,
+        googleAvailable = webClientId != null || googleSignInAction != null,
+        reason = (state as? SessionAdmission.NeedsLogin)?.reason,
+        onGoogleSignIn = googleSignIn@{
+            val attempt = viewModel.beginSignIn(AuthProvider.GOOGLE) ?: return@googleSignIn
+            if (googleSignInAction != null) {
+                googleSignInAction(attempt)
+                return@googleSignIn
             }
-        }
-    }
+            val clientId = webClientId ?: run {
+                viewModel.cancelSignIn(attempt)
+                return@googleSignIn
+            }
+            scope.launch {
+                try {
+                    val option = GetGoogleIdOption.Builder().setServerClientId(clientId)
+                        .setFilterByAuthorizedAccounts(false).setAutoSelectEnabled(false).build()
+                    val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
+                    val result = CredentialManager.create(context).getCredential(context, request)
+                    val token = (result.credential as? CustomCredential)
+                        ?.takeIf { it.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL }
+                        ?.let { GoogleIdTokenCredential.createFrom(it.data).idToken }
+                    if (token != null) viewModel.submitGoogleIdToken(attempt, token)
+                    else viewModel.failSignIn(attempt, "Không xác thực được tài khoản. Hãy thử lại.")
+                } catch (_: GetCredentialCancellationException) {
+                    viewModel.cancelSignIn(attempt)
+                } catch (_: NoCredentialException) {
+                    viewModel.failSignIn(
+                        attempt,
+                        "Chưa có tài khoản Google trên máy. Hãy thêm tài khoản Google trong Cài đặt của điện thoại rồi thử lại.",
+                    )
+                } catch (error: CancellationException) {
+                    viewModel.cancelSignIn(attempt)
+                    throw error
+                } catch (_: Exception) {
+                    val message = if (!isNetworkValidated(context)) {
+                        "Cần kết nối mạng để đăng nhập Google. Hãy kiểm tra kết nối rồi thử lại."
+                    } else {
+                        "Không mở được đăng nhập Google. Hãy kiểm tra kết nối rồi thử lại."
+                    }
+                    viewModel.failSignIn(attempt, message)
+                }
+            }
+        },
+        onRetryConfig = { configCheckTick++ },
+        facebookButton = {
+            FacebookSignInButton(enabled = !busy, viewModel = viewModel)
+        },
+    )
+}
 
-    Column(
+/** Scrolls as one surface on short screens; the provider group rests at the bottom otherwise. */
+@Composable
+internal fun LoginScreenContent(
+    busy: Boolean,
+    googleAvailable: Boolean,
+    reason: String?,
+    onGoogleSignIn: () -> Unit,
+    onRetryConfig: () -> Unit,
+    facebookButton: @Composable () -> Unit,
+) {
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("login_screen"),
+        contentAlignment = Alignment.TopCenter,
     ) {
-        WnHeader(title = "Đăng nhập", onBack = onExit)
+        val mascotSize = when {
+            maxHeight < 520.dp -> 180.dp
+            maxHeight < 640.dp -> 220.dp
+            else -> 260.dp
+        }.coerceAtMost((maxWidth - 64.dp).coerceAtLeast(0.dp))
 
-        Spacer(Modifier.height(8.dp))
-
-        // Huy hiệu đàn chim
-        Text(
-            text = "🐣",
-            style = MaterialTheme.typography.displayLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            modifier = Modifier
+                .widthIn(max = 480.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+                .padding(horizontal = 24.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
             Text(
-                text = "Nuôi lớn vốn từ mỗi ngày",
-                style = MaterialTheme.typography.headlineSmall,
+                text = "Đăng nhập",
+                style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().testTag("login_title"),
             )
-            Text(
-                text = "Đăng nhập để đồng bộ từ vựng và tiến độ học trên nhiều thiết bị.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = "Dữ liệu học hiện được lưu trên thiết bị này.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
 
-        Spacer(Modifier.height(8.dp))
-
-        if (user == null || loginState == LoginUiState.Loading) {
-            when (val state = loginState) {
-                is LoginUiState.Error -> Text(
-                    text = "😢 ${state.message}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                )
-                LoginUiState.Loading -> Text(
-                    text = "Đang đăng nhập...",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                LoginUiState.Idle -> Unit
-            }
-
-            WnPrimaryButton(
-                text = "Đăng nhập với Google",
-                onClick = ::startGoogleSignIn,
-                enabled = googleReady && loginState != LoginUiState.Loading,
+            WordNestBrand(
+                mascotSize = mascotSize,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
             )
-            if (!googleReady) {
+
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("login_provider_actions"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(
-                    text = "Google Sign-In chưa cấu hình xong: cần đăng ký SHA-1 trên Firebase Console và bật Google trong Authentication.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Đăng nhập để học và đồng bộ Tổ từ vựng của bạn.",
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
-            }
-            if (BuildConfig.FACEBOOK_LOGIN_ENABLED) {
-                FacebookSignInButton(
-                    enabled = loginState != LoginUiState.Loading,
-                    viewModel = viewModel,
+                if (!reason.isNullOrBlank()) {
+                    Text(
+                        text = reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+                if (busy) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Đang đăng nhập…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
+                SignInProviderButton(
+                    text = "Đăng nhập với Google",
+                    enabled = googleAvailable && !busy,
+                    primary = true,
+                    onClick = onGoogleSignIn,
+                    modifier = Modifier.fillMaxWidth().testTag("login_google_button"),
                 )
+                facebookButton()
+                if (!googleAvailable) {
+                    Text(
+                        text = "Đăng nhập Google hiện chưa khả dụng trên bản cài này. Hãy thử kiểm tra lại hoặc cập nhật ứng dụng.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    WnGhostButton(
+                        text = "Thử lại",
+                        enabled = !busy,
+                        onClick = onRetryConfig,
+                    )
+                }
             }
-            WnGhostButton(
-                text = "Tiếp tục không tài khoản",
-                onClick = onExit,
-                enabled = loginState != LoginUiState.Loading,
-            )
         }
     }
 }
+
+@Preview(name = "Login", widthDp = 360, heightDp = 800, showBackground = true)
+@Preview(name = "Login dark", widthDp = 360, heightDp = 800, uiMode = 0x20, showBackground = true)
+@Preview(name = "Login large text", widthDp = 320, heightDp = 568, fontScale = 1.5f, showBackground = true)
+@Composable
+private fun LoginScreenPreview() {
+    WordNestTheme {
+        LoginScreenContent(
+            busy = false,
+            googleAvailable = true,
+            reason = null,
+            onGoogleSignIn = {},
+            onRetryConfig = {},
+            facebookButton = {
+                SignInProviderButton(text = "Đăng nhập với Facebook", onClick = {})
+            },
+        )
+    }
+}
+
+private fun isNetworkValidated(context: Context): Boolean = runCatching {
+    val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
+    val capabilities = manager.activeNetwork?.let(manager::getNetworkCapabilities) ?: return@runCatching false
+    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+}.getOrDefault(true)

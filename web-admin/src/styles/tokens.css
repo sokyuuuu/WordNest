@@ -1,0 +1,60 @@
+:root {
+  /* Bảng màu chính thức từ app WordNest (design/style_guide.md & ui/theme/Color.kt) */
+  --wn-bg: #fff8ec; /* WnColor.Cream — nền màn hình */
+  --wn-surface: #ffffff; /* WnColor.White — thẻ, sidebar, ô nhập */
+  --wn-surface-subtle: #fffbf4; /* Kem cực nhạt cho hover & vùng phụ */
+  --wn-border: #eadfcb; /* WnColor.Beige — viền thẻ, đường phân cách */
+  --wn-border-row: #f3ecdf; /* Be mịn cho đường kẻ hàng bảng */
+  --wn-border-input: #dfd1b8; /* Viền ô nhập liệu */
+
+  --wn-text: #3e2f1f; /* WnColor.Brown — chữ chính */
+  --wn-text-nav: #5c4a36; /* Chữ điều hướng nâu ấm */
+  --wn-text-muted: #7a6a58; /* WnColor.BrownMuted — chữ phụ, chú thích */
+  --wn-text-subtle: #8d6e4b; /* Nâu ấm — phụ đề, tổ chim */
+
+  --wn-primary: #2e7d55; /* WnColor.GreenDeep — liên kết, mục đang chọn */
+  --wn-primary-hover: #246644;
+  --wn-primary-soft: #cfebd9; /* WnColor.GreenSoft — container đang chọn */
+  --wn-primary-tint: #eaf6ef; /* Xanh rất nhạt cho dòng chọn & banner thông tin */
+  --wn-accent-green: #4caf7a; /* WnColor.Green — điểm nhấn, thanh tiến độ, viền focus */
+  --wn-accent-amber: #ffc857; /* WnColor.Amber — trứng, ngày ấp trứng, huy hiệu */
+
+  /* Nút chính theo Điều 4 Hiến chương WordNest (vàng #FFC857, chữ nâu đen #3E2F1F) */
+  --wn-cta-bg: #ffc857;
+  --wn-cta-hover: #f2b73b;
+  --wn-cta-text: #3e2f1f;
+
+  /* Huy hiệu trạng thái từ theo style_guide.md (Trứng / Chim non / Chim bay) */
+  --wn-egg-bg: #ffc857; /* Vàng trứng */
+  --wn-egg-text: #3e2f1f; /* Chữ nâu đen trên nền vàng */
+  --wn-egg-bar: #ffc857;
+
+  --wn-chick-bg: #cfebd9; /* Xanh nhạt Chim non */
+  --wn-chick-text: #2e7d55;
+  --wn-chick-bar: #6fcf97;
+
+  --wn-bird-bg: #2e7d55; /* Xanh lá đậm Chim bay (tương phản rõ chữ trắng) */
+  --wn-bird-text: #ffffff;
+  --wn-bird-bar: #2e7d55;
+
+  /* Cảnh báo & Lỗi */
+  --wn-warn-bg: #fff3d1;
+  --wn-warn-border: #f2d28b;
+  --wn-warn-text: #6b4b00;
+
+  --wn-danger: #d9534f; /* WnColor.Red */
+  --wn-danger-bg: #fdeceb;
+  --wn-danger-text: #b53834;
+  --wn-danger-border: #f3c4c2;
+
+  /* Typography & shape theo style_guide.md */
+  --wn-font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --wn-font-brand: 'Nunito', 'Inter', system-ui, sans-serif;
+  --wn-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --wn-radius-sm: 12px; /* Ô nhập liệu: 12 */
+  --wn-radius-md: 16px; /* Thẻ (card): 16 */
+  --wn-radius-pill: 999px; /* Huy hiệu viên thuốc */
+  --wn-shadow-card: 0 2px 8px rgba(62, 47, 31, 0.08); /* Y 2, mờ 8, #3E2F1F 8% */
+  --wn-shadow-focus: 0 0 0 3px rgba(76, 175, 122, 0.22);
+}
