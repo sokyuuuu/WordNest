@@ -16,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -84,14 +83,21 @@ class StudyViewModelTest : BaseDbTest() {
 
     private suspend fun createLoadedViewModel(
         studyDays: Set<LocalDate> = emptySet(),
+        recordedDays: MutableList<LocalDate> = mutableListOf(),
+        todayProvider: () -> LocalDate = { today },
     ): StudyViewModel {
+        val days = MutableStateFlow(studyDays)
         val vm = StudyViewModel(
             application = app,
             source = wordSource,
-            studyDays = flowOf(studyDays),
+            studyDays = days,
             studyHistoryRoom = historyRepo,
-            today = today,
+            todayProvider = todayProvider,
             clock = { fixedInstant },
+            recordStudyDay = { date ->
+                recordedDays.add(date)
+                days.value = days.value + date
+            },
         )
         awaitReal {
             vm.words.first { it.size == 5 }
@@ -120,9 +126,10 @@ class StudyViewModelTest : BaseDbTest() {
 
     @Test
     fun finishFlashcard_promotesAndPersistsToRoom_recordsHistory_andSupportsReviewUnknown() = runTest {
-        // Chuỗi 3 ngày liên tiếp -> EGG nâng lên CHICK
-        val threeDayStreak = setOf(today.minusDays(2), today.minusDays(1), today)
-        val vm = createLoadedViewModel(studyDays = threeDayStreak)
+        // Ngày vừa học hoàn tất chuỗi 3 ngày, chỉ từ đã thuộc được nâng hạng.
+        val previousDays = setOf(today.minusDays(2), today.minusDays(1))
+        val recordedDays = mutableListOf<LocalDate>()
+        val vm = createLoadedViewModel(studyDays = previousDays, recordedDays = recordedDays)
 
         // Đánh dấu: w1 thuộc, w2 chưa thuộc, w3 thuộc, w4 chưa thuộc, w5 thuộc
         vm.markCard(true)
@@ -141,6 +148,8 @@ class StudyViewModelTest : BaseDbTest() {
         assertEquals(5, result.totalCount)
         assertEquals(listOf("w2", "w4"), result.wrongWords.map { it.id })
         assertTrue(vm.hasUnknownWordsToReview)
+        assertEquals(listOf(today), recordedDays)
+        assertEquals(WordStatus.EGG.storage, db.wordDao().getById("w2")?.status)
 
         // Lịch sử StudyHistory đã ghi 5 dòng mode = flashcard (3 correct, 2 wrong)
         assertEquals(5, db.studyHistoryDao().countAll())
@@ -153,7 +162,7 @@ class StudyViewModelTest : BaseDbTest() {
 
         // Mở lại ViewModel mới trên cùng Room DB (mô phỏng tắt app mở lại — quickstart A3):
         // w1 (EGG) đã nâng lên CHICK và tồn tại bền vững trong Room
-        val reopenedVm = createLoadedViewModel(studyDays = threeDayStreak)
+        val reopenedVm = createLoadedViewModel(studyDays = previousDays + today)
         val persistedW1 = reopenedVm.words.value.first { it.id == "w1" }
         assertEquals(WordStatus.CHICK, persistedW1.status)
         assertEquals(today, persistedW1.lastReviewedAt)
@@ -173,7 +182,8 @@ class StudyViewModelTest : BaseDbTest() {
 
     @Test
     fun quizFlow_recordsHistoryOncePerQuestion_andComputes60PercentFor3Correct2Wrong() = runTest {
-        val vm = createLoadedViewModel()
+        val recordedDays = mutableListOf<LocalDate>()
+        val vm = createLoadedViewModel(recordedDays = recordedDays)
         vm.startQuiz()
         assertEquals(StudyMode.QUIZ, vm.mode.value)
         assertEquals(5, vm.quizTotal)
@@ -194,6 +204,7 @@ class StudyViewModelTest : BaseDbTest() {
         assertEquals(3, vm.result.value?.correctCount)
         assertEquals(5, vm.result.value?.totalCount)
         assertEquals(2, vm.result.value?.wrongWords?.size)
+        assertEquals(listOf(today), recordedDays)
 
         // Đúng 5 bản ghi QUIZ, không trùng, độ chính xác = 0.60
         awaitCondition { db.studyHistoryDao().countAll() >= 5 }
@@ -204,10 +215,13 @@ class StudyViewModelTest : BaseDbTest() {
 
     @Test
     fun typeInFlow_recordsTypeInHistoryOncePerWord() = runTest {
-        val vm = createLoadedViewModel()
+        val recordedDays = mutableListOf<LocalDate>()
+        var sessionDay = today
+        val vm = createLoadedViewModel(recordedDays = recordedDays, todayProvider = { sessionDay })
         vm.startTypeIn()
         assertEquals(StudyMode.TYPE_IN, vm.mode.value)
         assertEquals(5, vm.typeTotal)
+        sessionDay = today.plusDays(1)
 
         // 4 từ gõ đúng, 1 từ gõ sai
         repeat(5) { idx ->
@@ -224,6 +238,7 @@ class StudyViewModelTest : BaseDbTest() {
         }
         assertEquals(4, vm.result.value?.correctCount)
         assertEquals(5, vm.result.value?.totalCount)
+        assertEquals(listOf(today.plusDays(1)), recordedDays)
         awaitCondition { db.studyHistoryDao().countAll() >= 5 }
         assertEquals(5, db.studyHistoryDao().countAll())
         val accuracy = awaitReal { historyRepo.observeAccuracy().first() }
@@ -231,6 +246,23 @@ class StudyViewModelTest : BaseDbTest() {
         val firstWordEntries = db.studyHistoryDao().getByWordId("w1")
         assertEquals(1, firstWordEntries.size)
         assertEquals(HistoryMode.TYPE_IN.storage, firstWordEntries.first().mode)
+    }
+
+    @Test
+    fun duplicateMeanings_blockQuizButStillAllowTypeIn() = runTest {
+        for (id in listOf("w4", "w5")) {
+            val word = db.wordDao().getById(id)!!
+            db.wordDao().update(word.copy(meaning = " SÂN BAY "))
+        }
+
+        val vm = createLoadedViewModel()
+        assertFalse(vm.canStartQuiz)
+        vm.startQuiz()
+        assertEquals(StudyMode.FLASHCARD, vm.mode.value)
+
+        assertTrue(vm.canStartTypeIn)
+        vm.startTypeIn()
+        assertEquals(StudyMode.TYPE_IN, vm.mode.value)
     }
 
     @Test

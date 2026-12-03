@@ -134,7 +134,7 @@ class SpeakerTest {
             source = StaticStudyWordSource(sampleWords),
             studyDays = flowOf(emptySet()),
             studyHistoryRoom = null,
-            today = today,
+            todayProvider = { today },
             clock = { fixedInstant },
             speaker = speaker,
         )

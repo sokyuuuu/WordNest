@@ -482,10 +482,17 @@ fun FlashcardResultScreen(viewModel: StudyViewModel, onHome: () -> Unit = {}) {
 
             if (viewModel.canStartQuiz) {
                 WnGhostButton(text = "Làm trắc nghiệm", onClick = viewModel::startQuiz)
+            }
+            if (viewModel.canStartTypeIn) {
                 WnGhostButton(text = "Điền từ", onClick = viewModel::startTypeIn)
-            } else {
+            }
+            if (!viewModel.canStartQuiz) {
                 Text(
-                    text = "Tổ cần ít nhất 4 từ để làm trắc nghiệm và điền từ. Hãy thêm từ vào Tổ.",
+                    text = if (viewModel.canStartTypeIn) {
+                        "Trắc nghiệm cần ít nhất 4 nghĩa khác nhau."
+                    } else {
+                        "Cần ít nhất 4 từ để làm bài. Trắc nghiệm cần 4 nghĩa khác nhau."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

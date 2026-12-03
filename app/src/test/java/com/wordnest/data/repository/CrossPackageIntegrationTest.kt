@@ -169,7 +169,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
             source = wordSource,
             studyDays = flowOf(setOf(today)),
             studyHistoryRoom = historyRepo,
-            today = today,
+            todayProvider = { today },
             clock = { Instant.parse("2026-11-25T10:00:00Z") }
         )
         awaitReal { studyVm.words.first { it.size == 44 } }
@@ -200,7 +200,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
             source = wordSource,
             studyDays = flowOf(setOf(today)),
             studyHistoryRoom = historyRepo,
-            today = today,
+            todayProvider = { today },
             clock = { Instant.parse("2026-11-25T10:10:00Z") }
         )
         val persistedPen = awaitReal { reopenedStudyVm.words.first { it.size == 44 } }.first { it.id == "w6" }
