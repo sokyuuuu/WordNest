@@ -1,6 +1,8 @@
 package com.wordnest.data.study
 
+import com.wordnest.util.WordStatus
 import kotlinx.coroutines.flow.Flow
+import java.time.LocalDate
 
 /**
  * Nguồn từ cho luồng học (Flashcard, Trắc nghiệm, Điền từ), Trang chủ và Thống kê.
@@ -9,4 +11,5 @@ import kotlinx.coroutines.flow.Flow
 interface StudyWordSource {
     fun words(): Flow<List<StudyWord>>
     suspend fun save(word: StudyWord)
+    suspend fun saveIdleDemotion(word: StudyWord, status: WordStatus, date: LocalDate): Boolean
 }

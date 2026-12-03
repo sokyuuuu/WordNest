@@ -146,23 +146,42 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     /** Người dùng chọn: CÓ, hãy đưa dữ liệu Khách vào tài khoản này. */
     fun confirmMigration() {
         val user = pendingFirebaseUser ?: return
-        _showMigrationPrompt.value = false
-        syncManager.runInBackground {
-            syncManager.migrateFromGuestToUserAccount(
-                oldUserId = Constants.DEFAULT_USER_ID,
-                newUserId = user.uid
-            )
-            // Kéo trước để nhận bản Cloud mới hơn, rồi đẩy dữ liệu vừa gộp.
-            syncManager.syncWithCloud(user.uid)
+        if (_loginState.value == LoginUiState.Loading) return
+        _loginState.value = LoginUiState.Loading
+        viewModelScope.launch {
+            try {
+                syncManager.migrateFromGuestToUserAccount(
+                    oldUserId = Constants.DEFAULT_USER_ID,
+                    newUserId = user.uid,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Gộp dữ liệu khách thất bại (${e.javaClass.simpleName})")
+                _loginState.value = LoginUiState.Error(
+                    "Không thể gộp dữ liệu khách. Dữ liệu vẫn còn trên thiết bị. " +
+                        "Bạn có thể thử lại hoặc giữ riêng.",
+                )
+                return@launch
+            }
+            finishMigrationPrompt(user.uid)
         }
     }
 
     /** Người dùng chọn: KHÔNG, hãy giữ riêng dữ liệu Khách. */
     fun declineMigration() {
         val user = pendingFirebaseUser ?: return
+        if (_loginState.value == LoginUiState.Loading) return
+        finishMigrationPrompt(user.uid)
+    }
+
+    private fun finishMigrationPrompt(userId: String) {
+        pendingFirebaseUser = null
         _showMigrationPrompt.value = false
+        _loginState.value = LoginUiState.Idle
         syncManager.runInBackground {
-            syncManager.syncWithCloud(user.uid)
+            // Kéo trước để nhận bản Cloud mới hơn, rồi đẩy dữ liệu cục bộ.
+            syncManager.syncWithCloud(userId)
         }
     }
 

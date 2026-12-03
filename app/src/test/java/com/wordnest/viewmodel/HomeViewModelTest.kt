@@ -98,13 +98,13 @@ class HomeViewModelTest : BaseDbTest() {
         )
         db.wordDao().insertAll(
             listOf(
-                Word("w1", "d3", "airport", "Sân bay", status = WordStatus.EGG.storage, createAt = "2026-04-20T08:00:01Z"),
-                Word("w2", "d3", "apple", "Quả táo", status = WordStatus.EGG.storage, createAt = "2026-04-20T08:00:02Z"),
-                Word("w3", "d3", "book", "Cuốn sách", status = WordStatus.EGG.storage, createAt = "2026-04-20T08:00:03Z"),
-                Word("w4", "d2", "computer", "Máy tính", status = WordStatus.CHICK.storage, createAt = "2026-04-20T08:00:04Z"),
-                Word("w5", "d2", "hospital", "Bệnh viện", status = WordStatus.CHICK.storage, createAt = "2026-04-20T08:00:05Z"),
-                Word("w6", "d1", "pen", "Cây bút", status = WordStatus.CHICK.storage, createAt = "2026-04-20T08:00:06Z"),
-                Word("w7", "d1", "television", "Tivi", status = WordStatus.BIRD.storage, createAt = "2026-04-20T08:00:07Z"),
+                Word("w1", "d3", "airport", "Sân bay", status = WordStatus.EGG.storage, nextReviewAt = "2026-04-20", createAt = "2026-04-20T08:00:01Z"),
+                Word("w2", "d3", "apple", "Quả táo", status = WordStatus.EGG.storage, nextReviewAt = "2026-04-19", createAt = "2026-04-20T08:00:02Z"),
+                Word("w3", "d3", "book", "Cuốn sách", status = WordStatus.EGG.storage, nextReviewAt = "2026-04-20", createAt = "2026-04-20T08:00:03Z"),
+                Word("w4", "d2", "computer", "Máy tính", status = WordStatus.CHICK.storage, nextReviewAt = "2026-04-19", createAt = "2026-04-20T08:00:04Z"),
+                Word("w5", "d2", "hospital", "Bệnh viện", status = WordStatus.CHICK.storage, nextReviewAt = "2026-04-21", createAt = "2026-04-20T08:00:05Z"),
+                Word("w6", "d1", "pen", "Cây bút", status = WordStatus.CHICK.storage, nextReviewAt = "2026-04-20", createAt = "2026-04-20T08:00:06Z"),
+                Word("w7", "d1", "television", "Tivi", status = WordStatus.BIRD.storage, nextReviewAt = "2026-04-20", createAt = "2026-04-20T08:00:07Z"),
                 Word("w8", "d1", "clock", "Đồng hồ", status = WordStatus.BIRD.storage, createAt = "2026-04-20T08:00:08Z")
             )
         )
@@ -174,10 +174,13 @@ class HomeViewModelTest : BaseDbTest() {
         assertEquals(2, awaitReal { vm.dueCount.first { it == 2 } })
         assertEquals(2, awaitReal { vm.flockCounts.first { it[WordStatus.EGG] == 2 } }[WordStatus.EGG])
 
-        // Học xong nâng w1 lên BIRD -> dueCount giảm xuống 1, BIRD = 1 (T053)
+        // Đổi hạng không đổi ngày đến hạn ôn.
         val studyWord = awaitReal { wordSource.words().first { it.size == 2 } }.first { it.id == w1.wordId }
         wordSource.save(studyWord.copy(status = WordStatus.BIRD))
-        assertEquals(1, awaitReal { vm.dueCount.first { it == 1 } })
+        vm.dueCount.test {
+            assertEquals(2, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
         val flockAfterStudy = awaitReal { vm.flockCounts.first { it[WordStatus.BIRD] == 1 } }
         assertEquals(1, flockAfterStudy[WordStatus.EGG])
         assertEquals(1, flockAfterStudy[WordStatus.BIRD])

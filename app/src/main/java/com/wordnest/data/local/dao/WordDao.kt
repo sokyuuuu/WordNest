@@ -219,6 +219,22 @@ interface WordDao {
         updatedAt: String
     ): Int
 
+    @Query("""
+        UPDATE Word
+        SET status = :status, last_demoted_on = :demotedOn, updated_at = :updatedAt
+        WHERE word_id = :wordId AND deleted = 0 AND status = :previousStatus
+            AND last_demoted_on IS :previousDemotedOn AND updated_at = :previousUpdatedAt
+    """)
+    suspend fun updateIdleDemotion(
+        wordId: String,
+        previousStatus: String,
+        previousDemotedOn: String?,
+        previousUpdatedAt: String,
+        status: String,
+        demotedOn: String,
+        updatedAt: String,
+    ): Int
+
     @Query("UPDATE Word SET example = :example, updated_at = :updatedAt WHERE word_id = :wordId AND deleted = 0")
     suspend fun updateExample(wordId: String, example: String?, updatedAt: String): Int
 

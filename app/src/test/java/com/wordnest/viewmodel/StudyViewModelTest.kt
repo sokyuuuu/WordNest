@@ -117,6 +117,12 @@ class StudyViewModelTest : BaseDbTest() {
         val w4 = db.wordDao().getById("w4")!!
         assertEquals(WordStatus.CHICK.storage, w4.status)
         assertEquals(fixedInstant.toString(), w4.updatedAt)
+        assertEquals(today.toString(), w4.lastDemotedOn)
+        assertEquals("2026-04-10T08:00:00Z", w4.lastReviewedAt)
+
+        val reopened = createLoadedViewModel()
+        assertEquals(today, reopened.words.value.first { it.id == "w4" }.lastDemotedOn)
+        assertEquals(WordStatus.CHICK.storage, db.wordDao().getById("w4")?.status)
 
         // w5 mới ôn hôm qua (1 ngày < 7): vẫn giữ BIRD và KHÔNG bị ghi đè updatedAt
         val w5 = db.wordDao().getById("w5")!!

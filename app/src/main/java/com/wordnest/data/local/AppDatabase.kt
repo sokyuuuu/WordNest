@@ -41,7 +41,7 @@ import com.wordnest.util.DateTimeUtil
         QuizOption::class,
         StudyHistory::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {

@@ -32,11 +32,18 @@ object StudyProgression {
 
     /**
      * Giảm một bậc nếu từ không được học trong [IDLE_DEMOTE_DAYS] ngày.
+     * Sau khi giảm hạng, tính lại khoảng chờ từ ngày giảm.
      * Trứng là mức thấp nhất nên không giảm thêm.
      */
-    fun demoteIfIdle(current: WordStatus, lastStudied: LocalDate?, today: LocalDate): WordStatus {
+    fun demoteIfIdle(
+        current: WordStatus,
+        lastStudied: LocalDate?,
+        today: LocalDate,
+        lastDemotedOn: LocalDate? = null,
+    ): WordStatus {
         lastStudied ?: return current
-        val idleDays = ChronoUnit.DAYS.between(lastStudied, today)
+        val idleSince = maxOf(lastStudied, lastDemotedOn ?: lastStudied)
+        val idleDays = ChronoUnit.DAYS.between(idleSince, today)
         return if (idleDays >= IDLE_DEMOTE_DAYS) current.demote() else current
     }
 

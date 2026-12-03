@@ -283,17 +283,10 @@ class FirestoreSyncManager(
         oldUserId: String = Constants.DEFAULT_USER_ID,
         newUserId: String
     ) = syncMutex.withLock {
-        try {
-            database.withTransaction {
-                ensureUserRow(newUserId)
-                deckDao.migrateUserIdFromTo(oldUserId, newUserId)
-                migrateSetting(oldUserId, newUserId)
-            }
-            Log.d(TAG, "Migration từ Khách -> Tài khoản $newUserId hoàn tất thành công")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Lỗi trong quá trình migration dữ liệu", e)
+        database.withTransaction {
+            ensureUserRow(newUserId)
+            deckDao.migrateUserIdFromTo(oldUserId, newUserId)
+            migrateSetting(oldUserId, newUserId)
         }
     }
 
