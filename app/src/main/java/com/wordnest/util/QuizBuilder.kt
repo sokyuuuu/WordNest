@@ -12,10 +12,20 @@ data class QuizQuestion(
     val correctIndex: Int,
 )
 
+private const val OPTION_COUNT = 4
+
+private fun String.meaningKey(): String = trim().lowercase()
+
+private fun List<StudyWord>.quizMeanings(): List<String> =
+    map { it.meaning }.distinctBy { it.meaningKey() }
+
+internal fun canBuildQuiz(words: List<StudyWord>): Boolean =
+    words.quizMeanings().size >= OPTION_COUNT
+
 /**
  * Tạo bộ câu hỏi trắc nghiệm từ danh sách từ của một Tổ (F12).
  *
- * - Trả về danh sách rỗng nếu Tổ có ít hơn 4 từ (TC12-05: gợi ý thêm từ).
+ * - Trả về danh sách rỗng nếu không có đủ 4 nghĩa khác nhau.
  * - Các đáp án không trùng nhau (TC12-04).
  * - Theo Figma: hiện từ (term), người học chọn NGHĨA tiếng Việt đúng —
  *   đáp án sai là nghĩa của 3 từ khác.
@@ -24,17 +34,16 @@ fun buildQuizQuestions(
     words: List<StudyWord>,
     seed: Long = System.nanoTime(),
 ): List<QuizQuestion> {
-    if (words.size < 4) return emptyList()
+    val meanings = words.quizMeanings()
+    if (meanings.size < OPTION_COUNT) return emptyList()
     val random = Random(seed)
 
     return words.shuffled(random).map { word ->
-        val distractors = words.asSequence()
-            .filter { it.id != word.id }
-            .map { it.meaning }
-            .distinct()
+        val correctMeaning = word.meaning.meaningKey()
+        val distractors = meanings
+            .filter { it.meaningKey() != correctMeaning }
             .shuffled(random)
-            .take(3)
-            .toList()
+            .take(OPTION_COUNT - 1)
         val options = (distractors + word.meaning).shuffled(random)
         QuizQuestion(word, options, options.indexOf(word.meaning))
     }

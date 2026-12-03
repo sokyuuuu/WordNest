@@ -18,6 +18,7 @@ import com.wordnest.util.StudyProgression
 import com.wordnest.util.TypedAnswer
 import com.wordnest.util.buildQuizQuestions
 import com.wordnest.util.calculateEggDay
+import com.wordnest.util.canBuildQuiz
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -55,9 +56,10 @@ class StudyViewModel internal constructor(
     private val source: StudyWordSource,
     private val studyDays: Flow<Set<LocalDate>>,
     private val studyHistoryRoom: StudyHistoryRoomRepository?,
-    private val today: LocalDate = LocalDate.now(),
+    private val todayProvider: () -> LocalDate = LocalDate::now,
     private val clock: () -> Instant = Instant::now,
     private val speaker: Speaker = NoOpSpeaker,
+    private val recordStudyDay: suspend (LocalDate) -> Unit = {},
 ) : AndroidViewModel(application) {
 
     constructor(application: Application) : this(
@@ -66,6 +68,7 @@ class StudyViewModel internal constructor(
         studyDays = application.appContainer().studyDayRepository.studyDays,
         studyHistoryRoom = application.appContainer().studyHistoryRoomRepository,
         speaker = application.appContainer().speaker,
+        recordStudyDay = application.appContainer().studyDayRepository::recordStudyDay,
     )
 
     companion object {
@@ -122,7 +125,8 @@ class StudyViewModel internal constructor(
     val selected: StateFlow<Int?> = _selected
     private var quizCorrect = 0
 
-    val canStartQuiz: Boolean get() = _words.value.size >= 4
+    val canStartQuiz: Boolean get() = canBuildQuiz(_words.value)
+    val canStartTypeIn: Boolean get() = _words.value.size >= 4
 
     // --- Điền từ (F14) ---
     private var typeQueue: List<StudyWord> = emptyList()
@@ -211,10 +215,15 @@ class StudyViewModel internal constructor(
             try {
                 val sessionIdSnapshot = sessionIds.toList()
                 val knownIdSnapshot = knownIds.toSet()
-                val streak = currentStreak()
+                val today = todayProvider()
+                val streak = calculateEggDay(studyDays.first() + today, today)
                 applyStatusChange(sessionIdSnapshot) { word ->
                     word.copy(
-                        status = StudyProgression.promote(word.status, streak),
+                        status = if (word.id in knownIdSnapshot) {
+                            StudyProgression.promote(word.status, streak)
+                        } else {
+                            word.status
+                        },
                         lastReviewedAt = today,
                     )
                 }
@@ -232,6 +241,7 @@ class StudyViewModel internal constructor(
                         at = recordedAt,
                     )
                 }
+                recordStudyDay(today)
                 val sessionWords = _words.value.filter { it.id in sessionIdSnapshot }
                 _result.value = StudyResult(
                     title = "Kết quả buổi học",
@@ -306,7 +316,7 @@ class StudyViewModel internal constructor(
     // ================= Điền từ =================
 
     fun startTypeIn() {
-        if (!canStartQuiz) return
+        if (!canStartTypeIn) return
         typeQueue = _words.value.shuffled()
         wrongIds.clear()
         typeCorrect = 0
@@ -366,7 +376,9 @@ class StudyViewModel internal constructor(
         isFinishingSession = true
         viewModelScope.launch {
             try {
+                val today = todayProvider()
                 applyStatusChange(_words.value.map { it.id }) { it.copy(lastReviewedAt = today) }
+                recordStudyDay(today)
                 val wrongWords = _words.value.filter { it.id in wrongIds }
                 _result.value = StudyResult(
                     title = title,
@@ -452,10 +464,8 @@ class StudyViewModel internal constructor(
         _words.value = updated
     }
 
-    private suspend fun currentStreak(): Int =
-        calculateEggDay(studyDays.first(), today)
-
     private suspend fun applyIdleDemotion() {
+        val today = todayProvider()
         applyStatusChange(_words.value.map { it.id }, onlyIfChanged = true) { word ->
             word.copy(
                 status = StudyProgression.demoteIfIdle(word.status, word.lastReviewedAt, today),
