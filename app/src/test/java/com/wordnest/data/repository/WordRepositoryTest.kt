@@ -26,7 +26,7 @@ class WordRepositoryTest : BaseDbTest() {
     @Before
     fun initRepos() = runTest {
         fakeNow = "2026-04-20T12:00:00Z"
-        deckRepo = DeckRepository(db.deckDao(), { fakeNow }, { "2026-04-20" })
+        deckRepo = DeckRepository(db.deckDao(), db, { fakeNow }, { "2026-04-20" })
         wordRepo = WordRepository(db.wordDao(), db.deckDao(), { fakeNow }, { "2026-04-20" })
         deckId = deckRepo.createDeck(testUserId, "IELTS").getOrThrow().deckId
     }
@@ -60,7 +60,10 @@ class WordRepositoryTest : BaseDbTest() {
         assertTrue(wordRepo.addWord(deckId, "mitigate", "giảm nhẹ").isSuccess)
         val dup = wordRepo.addWord(deckId, "  MITIGATE ", "làm dịu")
         assertTrue(dup.isFailure)
-        assertTrue(dup.exceptionOrNull() is ValidationException)
+        val err = dup.exceptionOrNull()
+        assertTrue(err is ValidationException)
+        assertTrue(err!!.message!!.contains("đã có trong Tổ"))
+        assertTrue(err.message!!.contains("Hãy nhập"))
     }
 
     @Test
@@ -249,5 +252,99 @@ class WordRepositoryTest : BaseDbTest() {
         assertTrue(wordRepo.updateExample("missing-id", "Example").exceptionOrNull() is NoSuchElementException)
         wordRepo.deleteWord(created.wordId)
         assertTrue(wordRepo.updateExample(created.wordId, "New example").exceptionOrNull() is NoSuchElementException)
+    }
+
+    @Test
+    fun saveGeneratedExampleIfUnchanged_savesAtomicallyPreservesSrsAndRejectsStaleEditOrSessionChange() = runTest {
+        val sessions = kotlinx.coroutines.flow.MutableStateFlow<com.wordnest.data.auth.ReadySession?>(
+            com.wordnest.data.auth.ReadySession(testUserId, 1L),
+        )
+        val guardedDeckRepo = DeckRepository(db.deckDao(), db, { fakeNow }, { "2026-04-20" }, activeSession = sessions)
+        val guardedWordRepo = WordRepository(db.wordDao(), db.deckDao(), { fakeNow }, { "2026-04-20" }, activeSession = sessions, database = db)
+        val scopedDeck = guardedDeckRepo.createDeck(testUserId, "AI Save Deck").getOrThrow()
+        val created = guardedWordRepo.addWord(scopedDeck.deckId, "airport", "Sân bay").getOrThrow()
+
+        // 1. Từ chối lưu JSON hoặc chuỗi còn ___
+        val jsonAttempt = guardedWordRepo.saveGeneratedExampleIfUnchanged(
+            wordId = created.wordId,
+            expectedUserId = testUserId,
+            expectedSessionGeneration = 1L,
+            expectedTerm = created.term,
+            expectedMeaning = created.meaning,
+            expectedExample = created.example,
+            expectedUpdatedAt = created.updatedAt,
+            newExample = """{"example":"We arrived at the ___."}""",
+        )
+        assertTrue(jsonAttempt is ExampleSaveResult.InvalidInput)
+
+        val blankAttempt = guardedWordRepo.saveGeneratedExampleIfUnchanged(
+            wordId = created.wordId,
+            expectedUserId = testUserId,
+            expectedSessionGeneration = 1L,
+            expectedTerm = created.term,
+            expectedMeaning = created.meaning,
+            expectedExample = created.example,
+            expectedUpdatedAt = created.updatedAt,
+            newExample = "We arrived at the ___ early.",
+        )
+        assertTrue(blankAttempt is ExampleSaveResult.InvalidInput)
+
+        // 2. Lưu hợp lệ khi nội dung chưa đổi -> chỉ cập nhật example + updatedAt, giữ nguyên SRS
+        fakeNow = "2026-04-22T16:00:00Z"
+        val saved = guardedWordRepo.saveGeneratedExampleIfUnchanged(
+            wordId = created.wordId,
+            expectedUserId = testUserId,
+            expectedSessionGeneration = 1L,
+            expectedTerm = created.term,
+            expectedMeaning = created.meaning,
+            expectedExample = created.example,
+            expectedUpdatedAt = created.updatedAt,
+            newExample = "We arrived at the airport early.",
+        )
+        assertTrue(saved is ExampleSaveResult.Saved)
+        val reloaded = guardedWordRepo.getWordById(created.wordId)!!
+        assertEquals("We arrived at the airport early.", reloaded.example)
+        assertEquals("2026-04-22T16:00:00Z", reloaded.updatedAt)
+        assertEquals(WordStatus.EGG.storage, reloaded.status)
+        assertEquals(0, reloaded.correctStreak)
+        assertNull(reloaded.lastReviewedAt)
+
+        // 3. Nếu người dùng sửa ví dụ sau khi request AI bắt đầu -> bản lưu cũ (stale updatedAt/example) bị từ chối
+        fakeNow = "2026-04-22T16:05:00Z"
+        guardedWordRepo.updateWord(
+            word = reloaded,
+            newTerm = "airport",
+            newMeaning = "Sân bay",
+            newPhonetic = null,
+            newExample = "My own airport example.",
+        ).getOrThrow()
+
+        val staleAttempt = guardedWordRepo.saveGeneratedExampleIfUnchanged(
+            wordId = created.wordId,
+            expectedUserId = testUserId,
+            expectedSessionGeneration = 1L,
+            expectedTerm = created.term,
+            expectedMeaning = created.meaning,
+            expectedExample = null,
+            expectedUpdatedAt = created.updatedAt,
+            newExample = "Late AI airport sentence.",
+        )
+        assertEquals(ExampleSaveResult.StaleOrModified, staleAttempt)
+        assertEquals("My own airport example.", guardedWordRepo.getWordById(created.wordId)?.example)
+
+        // 4. Đổi phiên tài khoản -> SessionChanged, không ghi đè
+        val latest = guardedWordRepo.getWordById(created.wordId)!!
+        sessions.value = com.wordnest.data.auth.ReadySession("other-user", 2L)
+        val sessionChanged = guardedWordRepo.saveGeneratedExampleIfUnchanged(
+            wordId = created.wordId,
+            expectedUserId = testUserId,
+            expectedSessionGeneration = 1L,
+            expectedTerm = latest.term,
+            expectedMeaning = latest.meaning,
+            expectedExample = latest.example,
+            expectedUpdatedAt = latest.updatedAt,
+            newExample = "Another airport sentence.",
+        )
+        assertEquals(ExampleSaveResult.SessionChanged, sessionChanged)
     }
 }

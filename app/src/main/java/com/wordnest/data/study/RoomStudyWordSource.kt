@@ -1,5 +1,7 @@
 package com.wordnest.data.study
 
+import com.wordnest.data.auth.ReadySession
+import com.wordnest.data.local.AppDatabase
 import com.wordnest.data.local.dao.WordDao
 import com.wordnest.data.local.entity.Word
 import com.wordnest.util.Constants
@@ -10,62 +12,78 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import java.time.LocalDate
 import java.time.ZoneId
 
 /**
- * Triển khai [StudyWordSource] nối trực tiếp vào Room (`WordDao`).
- * - Chỉ phát các từ chưa xoá mềm thuộc các Tổ chưa xoá mềm của tài khoản đang đăng nhập.
- * - Đổi tài khoản (đăng nhập/đăng xuất) thì danh sách từ tự đổi theo.
- * - Khi tụt hạng do bỏ ôn, lưu ngày tụt hạng và giữ nguyên thời điểm ôn gần nhất.
+ * Triển khai chỉ đọc của [StudyWordSource] nối trực tiếp vào Room (`WordDao`).
+ * - Chỉ phát các từ chưa xóa mềm thuộc các Tổ chưa xóa mềm của tài khoản đang đăng nhập.
+ * - Mang đầy đủ tiến độ SRS và thời điểm thực [StudyWord.lastReviewedInstant];
+ *   không có đường ghi/side effect trong lớp đọc này (T011, T042).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoomStudyWordSource(
     private val wordDao: WordDao,
     private val currentUserId: StateFlow<String> = MutableStateFlow(Constants.DEFAULT_USER_ID),
+    @Suppress("UNUSED_PARAMETER")
     private val nowProvider: () -> String = DateTimeUtil::nowIso,
-    private val zoneId: ZoneId = ZoneId.systemDefault(),
+    private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
+    private val activeSession: StateFlow<ReadySession?>? = null,
+    @Suppress("UNUSED_PARAMETER")
+    private val database: AppDatabase? = null,
 ) : StudyWordSource {
 
-    override fun words(): Flow<List<StudyWord>> =
-        currentUserId
-            .flatMapLatest { userId -> wordDao.observeActiveWordsByUser(userId) }
-            .map { entities -> entities.map { it.toStudyWord() } }
-
-    override suspend fun save(word: StudyWord) {
-        val lastReviewedIso = word.lastReviewedAt?.let {
-            DateTimeUtil.localDateToIsoUtc(it, zoneId)
-        }
-        wordDao.updateStudyState(
-            wordId = word.id,
-            status = word.status.storage,
-            lastReviewedAt = lastReviewedIso,
-            updatedAt = nowProvider(),
-        )
-    }
-
-    override suspend fun saveIdleDemotion(word: StudyWord, status: WordStatus, date: LocalDate): Boolean =
-        wordDao.updateIdleDemotion(
-            wordId = word.id,
-            previousStatus = word.status.storage,
-            previousDemotedOn = word.lastDemotedOn?.toString(),
-            previousUpdatedAt = word.updatedAt,
-            status = status.storage,
-            demotedOn = date.toString(),
-            updatedAt = nowProvider(),
-        ) > 0
-
-    private fun Word.toStudyWord(): StudyWord = StudyWord(
-        id = wordId,
-        term = term,
-        meaning = meaning,
-        phonetic = phonetic,
-        status = WordStatus.fromStorage(status),
-        lastReviewedAt = DateTimeUtil.parseIsoToLocalDate(lastReviewedAt, zoneId),
-        example = example,
-        deckId = deckId,
-        updatedAt = updatedAt,
-        lastDemotedOn = DateTimeUtil.parseIsoToLocalDate(lastDemotedOn, zoneId),
+    constructor(
+        wordDao: WordDao,
+        currentUserId: StateFlow<String> = MutableStateFlow(Constants.DEFAULT_USER_ID),
+        nowProvider: () -> String = DateTimeUtil::nowIso,
+        zoneId: ZoneId,
+        activeSession: StateFlow<ReadySession?>? = null,
+        database: AppDatabase? = null,
+    ) : this(
+        wordDao = wordDao,
+        currentUserId = currentUserId,
+        nowProvider = nowProvider,
+        zoneProvider = { zoneId },
+        activeSession = activeSession,
+        database = database,
     )
+
+    override fun words(): Flow<List<StudyWord>> =
+        (activeSession?.flatMapLatest { session ->
+            if (session == null) flowOf(emptyList()) else wordDao.observeActiveWordsByUser(session.uid)
+        } ?: currentUserId
+            .flatMapLatest { userId -> wordDao.observeActiveWordsByUser(userId) }
+        )
+            .map { entities ->
+                val zone = zoneProvider()
+                entities.map { it.toStudyWord(zone) }
+            }
+
+    companion object {
+        fun Word.toStudyWord(zone: ZoneId): StudyWord {
+            val instant = SrsDuePolicy.parseLastReviewedInstant(lastReviewedAt, zone)
+            val derivedDate = instant?.atZone(zone)?.toLocalDate()
+                ?: DateTimeUtil.parseIsoToLocalDate(lastReviewedAt, zone)
+            return StudyWord(
+                id = wordId,
+                term = term,
+                meaning = meaning,
+                phonetic = phonetic,
+                status = WordStatus.fromStorage(status),
+                lastReviewedAt = derivedDate,
+                example = example,
+                deckId = deckId,
+                updatedAt = updatedAt,
+                correctStreak = correctStreak.coerceAtLeast(0),
+                wrongCount = wrongCount.coerceAtLeast(0),
+                intervalDays = intervalDays.coerceAtLeast(0),
+                nextReviewAt = SrsDuePolicy.parseStrictLocalDate(nextReviewAt),
+                lastReviewedInstant = instant,
+                easeFactor = SrsEngine.normalizeEaseFactor(easeFactor),
+                createAt = createAt,
+            )
+        }
+    }
 }

@@ -3,7 +3,6 @@ package com.wordnest.data.auth
 import android.content.Context
 import com.facebook.FacebookSdk
 import com.facebook.login.LoginManager
-import com.google.android.gms.tasks.Task
 import com.google.firebase.auth.AuthCredential
 import com.google.firebase.auth.FacebookAuthProvider
 import com.google.firebase.auth.FirebaseAuth
@@ -13,10 +12,12 @@ import com.wordnest.BuildConfig
 import com.wordnest.data.analytics.AnalyticsLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.withContext
 
 /**
  * Quản lý phiên đăng nhập (FB2): đọc trạng thái người dùng hiện tại, đăng nhập bằng
@@ -25,25 +26,74 @@ import kotlin.coroutines.resumeWithException
  * FirebaseAuth là singleton nên mọi instance của repository luôn nhìn thấy cùng một
  * trạng thái — an toàn khi các màn khác nhau (Đăng nhập, Cài đặt) giữ ViewModel riêng.
  */
-class AuthRepository(context: Context) {
+class AuthRepository internal constructor(
+    private val auth: FirebaseAuth,
+    private val clearFacebookSessionAction: () -> Unit,
+) : SessionAuthSource {
 
-    private val auth = FirebaseAuth.getInstance()
+    constructor(context: Context) : this(
+        auth = FirebaseAuth.getInstance(),
+        clearFacebookSessionAction = ::defaultClearFacebookSession,
+    )
 
-    /** Người dùng hiện tại; null = dùng chế độ khách (dữ liệu chỉ lưu máy). */
+    private val exchangeMutex = Mutex()
+    private val _identity = MutableStateFlow(RawAuthIdentity())
+    override val identity: StateFlow<RawAuthIdentity> = _identity
+
+    /** Người dùng hiện tại; null = chưa có phiên xác thực. */
     private val _user = MutableStateFlow(auth.currentUser)
     val user: StateFlow<FirebaseUser?> = _user
 
-    /** userId hiện tại: FirebaseUser.uid khi đăng nhập, hoặc DEFAULT_USER_ID khi khách. */
+    /** userId hiện tại: FirebaseUser.uid khi đăng nhập, hoặc DEFAULT_USER_ID khi chưa có phiên. */
     private val _currentUserId = MutableStateFlow(auth.currentUser?.uid ?: DEFAULT_USER_ID)
     val currentUserId: StateFlow<String> = _currentUserId
 
+    private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        val currentUser = firebaseAuth.currentUser
+        _user.value = currentUser
+        // Cập nhật userId: nếu có Firebase user thì dùng uid, ngược lại dùng DEFAULT_USER_ID
+        _currentUserId.value = currentUser?.uid ?: DEFAULT_USER_ID
+        _identity.value = RawAuthIdentity(initialized = true, account = currentUser?.toSessionAccount())
+    }
+
     init {
-        auth.addAuthStateListener { firebaseAuth ->
-            val currentUser = firebaseAuth.currentUser
-            _user.value = currentUser
-            // Cập nhật userId: nếu có Firebase user thì dùng uid, ngược lại dùng DEFAULT_USER_ID
-            _currentUserId.value = currentUser?.uid ?: DEFAULT_USER_ID
+        auth.addAuthStateListener(authStateListener)
+    }
+
+    /** Gỡ listener khi dọn dẹp trong kiểm thử để tránh giữ tham chiếu dư. */
+    internal fun close() {
+        auth.removeAuthStateListener(authStateListener)
+    }
+
+    override fun currentAccount(): SessionAccount? = auth.currentUser?.toSessionAccount()
+
+    override suspend fun authenticate(
+        provider: AuthProvider,
+        token: String,
+        stillValid: () -> Boolean,
+    ): SessionAccount = exchangeMutex.withLock {
+        if (!stillValid()) throw CancellationException("Obsolete authentication attempt")
+        val credential = when (provider) {
+            AuthProvider.GOOGLE -> GoogleAuthProvider.getCredential(token, null)
+            AuthProvider.FACEBOOK -> FacebookAuthProvider.getCredential(token)
         }
+        // Firebase Tasks cannot be cancelled by cancelling a UI coroutine. Retain the
+        // exchange lock until this Task is terminal, so a new attempt cannot overlap.
+        withContext(NonCancellable) {
+            signIn(credential).toSessionAccount().also { account ->
+                // Run this before releasing the exchange lock even if the caller was
+                // cancelled. A delayed Firebase success must not remain restorable.
+                if (!stillValid() && auth.currentUser?.uid == account.uid) {
+                    // A newer provider picker may already be open. Clear only this
+                    // obsolete Firebase identity, not that picker's provider session.
+                    auth.signOut()
+                }
+            }
+        }
+    }
+
+    override fun signOutIfCurrent(expectedUid: String?) {
+        if (expectedUid != null && auth.currentUser?.uid == expectedUid) signOut()
     }
 
     /**
@@ -64,19 +114,22 @@ class AuthRepository(context: Context) {
         return user
     }
 
-    /** Đăng xuất khỏi thiết bị (chế độ khách không cần thao tác gì thêm). */
+    /** Đăng xuất khỏi thiết bị (không xóa dữ liệu đã lưu trong Room). */
     fun signOut() {
         auth.signOut()
         clearFacebookSession()
     }
 
     internal fun clearFacebookSession() {
-        if (BuildConfig.FACEBOOK_LOGIN_ENABLED && FacebookSdk.isInitialized()) {
-            LoginManager.getInstance().logOut()
-        }
+        clearFacebookSessionAction()
     }
 
     companion object {
+        private fun defaultClearFacebookSession() {
+            if (BuildConfig.FACEBOOK_LOGIN_ENABLED && FacebookSdk.isInitialized()) {
+                LoginManager.getInstance().logOut()
+            }
+        }
         /**
          * Web client ID của project Firebase (dùng cho serverClientId trong Credential
          * Manager). Plugin google-services sinh tài nguyên "default_web_client_id" khi
@@ -96,8 +149,8 @@ class AuthRepository(context: Context) {
     }
 }
 
-/** Chờ Task google-services kiểu suspend, tránh thêm dependency kotlinx-coroutines-play-services. */
-private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { continuation ->
-    addOnSuccessListener { value -> continuation.resume(value) }
-    addOnFailureListener { error -> continuation.resumeWithException(error) }
-}
+private fun FirebaseUser.toSessionAccount() = SessionAccount(
+    uid = uid,
+    isAnonymous = isAnonymous,
+    profile = SessionProfile(displayName, email, photoUrl?.toString()),
+)

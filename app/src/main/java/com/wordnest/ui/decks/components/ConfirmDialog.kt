@@ -10,7 +10,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /**
- * Hộp thoại xác nhận hành động quan trọng (xoá Tổ / xoá từ — F02, F05).
+ * Hộp thoại xác nhận hành động quan trọng (xóa Tổ / xóa từ — F02, F05).
  * Tuân thủ style guide: bo góc 20dp, màu từ [MaterialTheme.colorScheme].
  */
 @Composable
@@ -18,7 +18,7 @@ fun ConfirmDialog(
     title: String,
     message: String,
     confirmText: String = "Xóa",
-    dismissText: String = "Huỷ",
+    dismissText: String = "Hủy",
     isDestructive: Boolean = true,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,

@@ -119,5 +119,24 @@ object DbMigrations {
         }
     }
 
-    val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    /** Cả main và bản thử SRS từng dùng phiên bản 5 với hai cột khác nhau. */
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val columns = db.query("PRAGMA table_info(Word)").use { cursor ->
+                val nameIndex = cursor.getColumnIndexOrThrow("name")
+                buildSet {
+                    while (cursor.moveToNext()) add(cursor.getString(nameIndex))
+                }
+            }
+            if ("ease_factor" !in columns) {
+                db.execSQL("ALTER TABLE Word ADD COLUMN ease_factor REAL NOT NULL DEFAULT 2.5")
+            }
+            if ("last_demoted_on" !in columns) {
+                db.execSQL("ALTER TABLE Word ADD COLUMN last_demoted_on TEXT")
+            }
+        }
+    }
+
+    val ALL_MIGRATIONS: Array<Migration> =
+        arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 }

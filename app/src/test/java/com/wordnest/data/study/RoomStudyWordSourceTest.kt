@@ -53,9 +53,14 @@ class RoomStudyWordSourceTest : BaseDbTest() {
                     phonetic = "/ˈeəpɔːt/",
                     example = "I go to the airport by bus.",
                     status = WordStatus.CHICK.storage,
-                    lastReviewedAt = "2026-04-19T10:00:00Z",
+                    correctStreak = 3,
+                    wrongCount = 1,
+                    intervalDays = 15,
+                    nextReviewAt = "2026-05-04",
+                    lastReviewedAt = "2026-04-19T10:15:30Z",
                     createAt = "2026-04-20T08:00:00Z",
-                    updatedAt = "2026-04-20T08:05:00Z"
+                    updatedAt = "2026-04-20T08:05:00Z",
+                    easeFactor = 1.96,
                 ),
                 Word(
                     wordId = "w2-deleted",
@@ -87,61 +92,48 @@ class RoomStudyWordSourceTest : BaseDbTest() {
             assertEquals("d1", w.deckId)
             assertEquals("2026-04-20T08:05:00Z", w.updatedAt)
             assertEquals(WordStatus.CHICK, w.status)
+            assertEquals(3, w.correctStreak)
+            assertEquals(1, w.wrongCount)
+            assertEquals(15, w.intervalDays)
+            assertEquals(LocalDate.of(2026, 5, 4), w.nextReviewAt)
+            assertEquals(Instant.parse("2026-04-19T10:15:30Z"), w.lastReviewedInstant)
             assertEquals(LocalDate.of(2026, 4, 19), w.lastReviewedAt)
+            assertEquals(1.96, w.easeFactor, 0.0001)
+            assertEquals("2026-04-20T08:00:00Z", w.createAt)
             cancelAndIgnoreRemainingEvents()
         }
     }
 
     @Test
-    fun save_persistsLowercaseStatusIsoUtcLastReviewedAtAndUpdatedAt_withoutTouchingOtherFields() = runTest {
+    fun wordsFlow_isPurelyReadOnly_andPreservesDatabaseTimestamps() = runTest {
         db.wordDao().insert(
             Word(
-                wordId = "w1",
+                wordId = "w-ro",
                 deckId = "d1",
-                term = "airport",
-                meaning = "Sân bay",
-                example = "I go to the airport by bus.",
-                note = "Giữ nguyên ghi chú",
-                status = WordStatus.EGG.storage,
-                correctStreak = 2,
-                createAt = "2026-04-20T08:00:00Z",
-                updatedAt = "2026-04-20T08:00:00Z"
-            )
+                term = "eagle",
+                meaning = "đại bàng",
+                status = WordStatus.BIRD.storage,
+                correctStreak = 4,
+                intervalDays = 21,
+                nextReviewAt = "2026-04-01",
+                lastReviewedAt = "2026-03-01T08:00:00Z",
+                createAt = "2026-03-01T08:00:00Z",
+                updatedAt = "2026-03-01T08:00:00Z",
+                easeFactor = 2.5,
+            ),
         )
 
-        fakeNow = "2026-04-21T16:45:00Z"
-        val reviewDate = LocalDate.of(2026, 4, 21)
-        source.save(
-            StudyWord(
-                id = "w1",
-                term = "airport",
-                meaning = "Sân bay",
-                status = WordStatus.BIRD,
-                lastReviewedAt = reviewDate,
-                deckId = "d1"
-            )
-        )
-
-        val stored = db.wordDao().getById("w1")
-        assertNotNull(stored)
-        assertEquals("bird", stored!!.status)
-        assertEquals("2026-04-21T16:45:00Z", stored.updatedAt)
-        assertNotNull(stored.lastReviewedAt)
-        // Hợp đồng Firestore: last_reviewed_at phải parse được bằng Instant.parse
-        Instant.parse(stored.lastReviewedAt)
-        // Các cột không thuộc trạng thái học phải còn nguyên
-        assertEquals("I go to the airport by bus.", stored.example)
-        assertEquals("Giữ nguyên ghi chú", stored.note)
-        assertEquals(2, stored.correctStreak)
-
-        // Đọc ngược qua Flow trả đúng LocalDate và WordStatus
         source.words().test {
-            val reloaded = awaitItem().first()
-            assertEquals(WordStatus.BIRD, reloaded.status)
-            assertEquals(reviewDate, reloaded.lastReviewedAt)
-            assertEquals("2026-04-21T16:45:00Z", reloaded.updatedAt)
+            val loaded = awaitItem().single()
+            assertEquals(WordStatus.BIRD, loaded.status)
+            assertEquals(Instant.parse("2026-03-01T08:00:00Z"), loaded.lastReviewedInstant)
             cancelAndIgnoreRemainingEvents()
         }
+
+        // Đọc qua Flow không bao giờ được gây side effect sửa status/updatedAt trong Room
+        val stored = db.wordDao().getById("w-ro")!!
+        assertEquals(WordStatus.BIRD.storage, stored.status)
+        assertEquals("2026-03-01T08:00:00Z", stored.updatedAt)
     }
 
     @Test

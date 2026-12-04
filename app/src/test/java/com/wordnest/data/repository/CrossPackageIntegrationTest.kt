@@ -37,7 +37,7 @@ import java.time.ZoneOffset
  * Kiểm thử tích hợp liên gói (GĐ 9 – T067, SC-004, Quickstart B6 & kịch bản biên):
  *  1. Hợp đồng Room ⇄ Firestore với Khoa (FB3): LWW `updated_at` ISO-8601 UTC, `status` chữ thường,
  *     xoá mềm giữ tombstone vật lý (`deleted = 1`) nhưng ẩn sạch trên mọi luồng đọc/tìm kiếm/thống kê.
- *  2. Hợp đồng tầng dữ liệu với Ngọc (ST1 + AI2): khớp số liệu Trang chủ ↔ Các Tủ (SC-004),
+ *  2. Hợp đồng tầng dữ liệu với Ngọc (ST1 + AI2): khớp số liệu Trang chủ ↔ Các Tổ (SC-004),
  *     `StudyHistoryRoomRepository` và `WordRepository.updateExample` cập nhật live `currentTypeExample` (B6).
  *  3. Kịch bản biên: xoá Tổ rồi tạo lại cùng tên → là Tổ mới hoàn toàn, không hồi sinh từ cũ.
  */
@@ -69,9 +69,9 @@ class CrossPackageIntegrationTest : BaseDbTest() {
 
     @Test
     fun firestoreContract_softDeleteAndUpdatedAtLww_preservesTombstonesWhileHidingFromAllFlows() = runTest {
-        val deckRepo = DeckRepository(db.deckDao(), nextIsoNow, { "2026-11-25" })
+        val deckRepo = DeckRepository(db.deckDao(), db, nextIsoNow, { "2026-11-25" })
         val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { "2026-11-25" })
-        val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao())
+        val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao(), kotlinx.coroutines.flow.MutableStateFlow(testUserId))
         val wordSource = RoomStudyWordSource(db.wordDao(), MutableStateFlow(testUserId), nextIsoNow, ZoneOffset.UTC)
         val homeVm = HomeViewModel(
             application = app,
@@ -128,10 +128,10 @@ class CrossPackageIntegrationTest : BaseDbTest() {
         assertTrue(SampleDataSeeder(db).seedIfEmpty())
 
         val userId = Constants.DEFAULT_USER_ID
-        val seedDate = requireNotNull(db.wordDao().getById("w1")?.nextReviewAt)
-        val deckRepo = DeckRepository(db.deckDao(), nextIsoNow, { seedDate })
-        val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { seedDate })
-        val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao())
+        val seedDay = LocalDate.parse(requireNotNull(db.wordDao().getById("w1")?.nextReviewAt))
+        val deckRepo = DeckRepository(db.deckDao(), db, nextIsoNow, { seedDay.toString() })
+        val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { seedDay.toString() })
+        val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao(), kotlinx.coroutines.flow.MutableStateFlow(testUserId))
         val wordSource = RoomStudyWordSource(db.wordDao(), MutableStateFlow(userId), nextIsoNow, ZoneOffset.UTC)
         val homeVm = HomeViewModel(
             application = app,
@@ -139,45 +139,65 @@ class CrossPackageIntegrationTest : BaseDbTest() {
             source = wordSource,
             deckRepository = deckRepo,
             currentUserId = MutableStateFlow(userId),
-            todayProvider = { today }
+            todayProvider = { seedDay }
         )
 
-        // SC-004: Tổng Đàn chim & Cần ôn trên Trang chủ khớp tuyệt đối với tổng từ trên các Tổ ở tab Các Tủ
+        // SC-004: Tổng Đàn chim & Cần ôn trên Trang chủ khớp tuyệt đối với tổng từ trên các Tổ ở tab Các Tổ
         val allDecks = awaitReal { deckRepo.observeDecksWithStats(userId).first { it.size == 5 } }
         val flock = awaitReal { homeVm.flockCounts.first { it.values.sum() == 44 } }
         val dueOnHome = awaitReal { homeVm.dueCount.first { it > 0 } }
 
         val totalWordsAcrossDecks = allDecks.sumOf { it.wordCount }
         val learnedAcrossDecks = allDecks.sumOf { it.learnedCount }
+        val dueAcrossDecks = allDecks.sumOf { it.dueCount }
         assertEquals(44, totalWordsAcrossDecks)
         assertEquals(totalWordsAcrossDecks, flock.values.sum())
         assertEquals(
             learnedAcrossDecks,
             (flock[WordStatus.CHICK] ?: 0) + (flock[WordStatus.BIRD] ?: 0)
         )
-        assertEquals(allDecks.sumOf { it.dueCount }, dueOnHome)
+        // SC-003 (006): dueCount toàn cục trên Trang chủ khớp tuyệt đối tổng dueCount từng Tổ
+        assertEquals(dueAcrossDecks, dueOnHome)
 
         // Quickstart B6 (AI2 của Ngọc): w6 ("pen", CHICK) ban đầu example = null; lưu ví dụ không đổi status/lastReviewedAt
         val penBefore = db.wordDao().getById("w6")!!
         assertEquals(WordStatus.CHICK.storage, penBefore.status)
         assertNull(penBefore.example)
 
+        val studyClock = com.wordnest.data.study.SystemStudyClock(
+            instantProvider = { seedDay.atTime(10, 0).toInstant(ZoneOffset.UTC) },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+        val uidFlow = MutableStateFlow(userId)
         val studyVm = StudyViewModel(
             application = app,
             source = wordSource,
-            studyDays = flowOf(setOf(today)),
-            studyHistoryRoom = historyRepo,
-            todayProvider = { today },
-            clock = { Instant.parse("2026-11-25T10:00:00Z") }
+            sessionProvider = StudySessionRepository(db, clock = studyClock, currentUserId = uidFlow),
+            reviewRecorder = StudyReviewRepository(db, currentUserId = uidFlow),
+            studyDayRecorder = null,
+            studyClock = studyClock,
+            currentUserId = uidFlow,
         )
         awaitReal { studyVm.words.first { it.size == 44 } }
-        studyVm.startTypeIn()
+        studyVm.startSession(
+            com.wordnest.data.study.StudyRequest(
+                userId = userId,
+                deckId = "deck-basic",
+                mode = com.wordnest.data.study.StudySessionMode.TYPE_IN,
+                scope = com.wordnest.data.study.StudyScope.ALL,
+            ),
+        )
+        awaitReal { studyVm.uiPhase.first { it == com.wordnest.data.study.StudyUiPhase.Ready } }
 
         // Tiến tới từ "w6" ("pen") trong phiên Điền từ
         while (studyVm.currentTypeWord?.id != "w6") {
             val current = studyVm.currentTypeWord!!
+            val prevIdx = studyVm.typeIndex.value
             studyVm.submitTyped(current.term)
+            awaitReal { studyVm.typedCorrect.first { it != null } }
             studyVm.nextTypeWord()
+            awaitReal { studyVm.typeIndex.first { it > prevIdx } }
+            awaitReal { studyVm.typedCorrect.first { it == null } }
         }
         assertNull(studyVm.currentTypeExample.value)
 
@@ -196,10 +216,11 @@ class CrossPackageIntegrationTest : BaseDbTest() {
         val reopenedStudyVm = StudyViewModel(
             application = app,
             source = wordSource,
-            studyDays = flowOf(setOf(today)),
-            studyHistoryRoom = historyRepo,
-            todayProvider = { today },
-            clock = { Instant.parse("2026-11-25T10:10:00Z") }
+            sessionProvider = StudySessionRepository(db, clock = studyClock, currentUserId = uidFlow),
+            reviewRecorder = StudyReviewRepository(db, currentUserId = uidFlow),
+            studyDayRecorder = null,
+            studyClock = studyClock,
+            currentUserId = uidFlow,
         )
         val persistedPen = awaitReal { reopenedStudyVm.words.first { it.size == 44 } }.first { it.id == "w6" }
         assertEquals("Please lend me your pen for a minute.", persistedPen.example)
@@ -207,7 +228,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
 
     @Test
     fun recreatingDeckWithSameNameAfterSoftDelete_createsCleanNewDeckWithoutResurrectingOldWords() = runTest {
-        val deckRepo = DeckRepository(db.deckDao(), nextIsoNow, { "2026-11-25" })
+        val deckRepo = DeckRepository(db.deckDao(), db, nextIsoNow, { "2026-11-25" })
         val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { "2026-11-25" })
 
         val firstDeck = deckRepo.createDeck(testUserId, "IELTS", "Bộ cũ").getOrThrow()

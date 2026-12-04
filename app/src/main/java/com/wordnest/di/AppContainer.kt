@@ -6,21 +6,45 @@ import com.wordnest.WordNestApplication
 import com.wordnest.data.StudyHistoryRepository
 import com.wordnest.data.SettingsRepository
 import com.wordnest.data.auth.AuthRepository
+import com.wordnest.data.auth.AppSessionRepository
+import com.wordnest.data.auth.DataStoreGuestImportDecisionStore
+import com.wordnest.data.repository.GuestDataImportRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import com.wordnest.data.catalog.FirestoreOfficialDeckCatalogSource
+import com.wordnest.data.catalog.OfficialDeckCatalogSource
 import com.wordnest.data.config.AppConfigRepository
 import com.wordnest.data.sync.FirestoreSyncManager
 import com.wordnest.data.dictionary.DictionaryRepository
 import com.wordnest.data.dictionary.OnlineDictionaryRepository
 import com.wordnest.data.local.AppDatabase
+import com.wordnest.data.remote.AiAssistantRepository
+import com.wordnest.data.remote.GeminiRepository
+import com.wordnest.data.repository.CloneSessionValidator
+import com.wordnest.data.repository.CloneUserProfile
 import com.wordnest.data.repository.DeckRepository
 import com.wordnest.data.repository.DefaultUserRepository
+import com.wordnest.data.repository.OfficialDeckCatalogRepository
+import com.wordnest.data.repository.PresetDeckCloneRepository
 import com.wordnest.data.repository.StudyHistoryRoomRepository
+import com.wordnest.data.repository.StudyReviewRepository
+import com.wordnest.data.repository.StudySessionRepository
 import com.wordnest.data.repository.UserRepository
 import com.wordnest.data.repository.WordRepository
 import com.wordnest.data.seed.SampleDataSeeder
+import com.wordnest.data.study.DataStoreMixedStudyProgressStore
+import com.wordnest.data.study.MixedStudyProgressStore
 import com.wordnest.data.study.RoomStudyWordSource
+import com.wordnest.data.study.SrsEngine
+import com.wordnest.data.study.SrsSessionPlanner
+import com.wordnest.data.study.StudyClock
 import com.wordnest.data.study.StudyWordSource
+import com.wordnest.data.study.SystemStudyClock
 import com.wordnest.util.AndroidSpeaker
 import com.wordnest.util.Speaker
+import java.time.Clock
+import java.time.ZoneId
 
 /**
  * Container DI thủ công (không dùng Hilt): giữ 1 instance [AppDatabase] duy nhất
@@ -28,6 +52,7 @@ import com.wordnest.util.Speaker
  */
 class AppContainer(context: Context) {
     private val appContext: Context = context.applicationContext
+    private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val appConfig = AppConfigRepository()
 
@@ -39,35 +64,142 @@ class AppContainer(context: Context) {
 
     /** Phiên đăng nhập dùng chung; `currentUserId` đổi theo đăng nhập/đăng xuất. */
     val authRepository: AuthRepository by lazy { AuthRepository(appContext) }
+    val guestImportDecisionStore by lazy { DataStoreGuestImportDecisionStore(appContext) }
+    val guestDataImportRepository by lazy { GuestDataImportRepository(database, guestImportDecisionStore) }
+    val appSessionRepository by lazy {
+        AppSessionRepository(authRepository, guestDataImportRepository, guestImportDecisionStore, sessionScope)
+    }
+    val activeSession get() = appSessionRepository.activeSession
+    val appCurrentUserId get() = appSessionRepository.appCurrentUserId
 
     val syncManager: FirestoreSyncManager by lazy {
-        FirestoreSyncManager(appContext, database)
+        FirestoreSyncManager(appContext, database, activeSession = activeSession)
     }
 
     /** Cài đặt theo tài khoản đang đăng nhập (đồng bộ với Cloud). */
     val settingsRepository: SettingsRepository by lazy {
-        SettingsRepository(database.settingDao(), authRepository.currentUserId)
+        SettingsRepository(database.settingDao(), appCurrentUserId, activeSession = activeSession, database = database)
+    }
+
+    val clock: Clock = Clock.systemUTC()
+    val zoneId: ZoneId get() = ZoneId.systemDefault()
+
+    val studyClock: StudyClock by lazy {
+        SystemStudyClock(
+            instantProvider = clock::instant,
+            zoneProvider = ZoneId::systemDefault,
+        )
+    }
+
+    val srsEngine: SrsEngine by lazy { SrsEngine() }
+
+    val srsSessionPlanner: SrsSessionPlanner by lazy { SrsSessionPlanner() }
+
+    val studyReviewRepository: StudyReviewRepository by lazy {
+        StudyReviewRepository(
+            database = database,
+            srsEngine = srsEngine,
+            currentUserId = appCurrentUserId,
+            activeSession = activeSession,
+        )
+    }
+
+    val studySessionRepository: StudySessionRepository by lazy {
+        StudySessionRepository(
+            database = database,
+            planner = srsSessionPlanner,
+            clock = studyClock,
+            currentUserId = appCurrentUserId,
+            activeSession = activeSession,
+        )
     }
 
     val deckRepository: DeckRepository by lazy {
-        DeckRepository(database.deckDao())
+        DeckRepository(
+            deckDao = database.deckDao(),
+            database = database,
+            activeSession = activeSession,
+            dayFlow = studyClock.currentDay,
+        )
+    }
+
+    val officialDeckCatalogSource: OfficialDeckCatalogSource by lazy {
+        FirestoreOfficialDeckCatalogSource()
+    }
+
+    val officialDeckCatalogRepository: OfficialDeckCatalogRepository by lazy {
+        OfficialDeckCatalogRepository(
+            remoteSource = officialDeckCatalogSource,
+            isAuthenticatedProvider = { uid ->
+                val session = activeSession.value
+                val authAccount = runCatching { authRepository.currentAccount() }.getOrNull()
+                session != null &&
+                    session.uid == uid &&
+                    authAccount != null &&
+                    !authAccount.isAnonymous &&
+                    authAccount.uid == uid
+            },
+            clock = clock,
+        )
+    }
+
+    val presetDeckCloneRepository: PresetDeckCloneRepository by lazy {
+        PresetDeckCloneRepository(
+            database = database,
+            sessionValidator = CloneSessionValidator { expectedUid, expectedEpoch ->
+                val session = activeSession.value
+                session != null && session.uid == expectedUid && session.generation == expectedEpoch
+            },
+            userProfileProvider = { uid ->
+                activeSession.value?.takeIf { it.uid == uid }?.profile?.let {
+                    CloneUserProfile(email = it.email, displayName = it.displayName)
+                }
+            },
+        )
     }
 
     val wordRepository: WordRepository by lazy {
-        WordRepository(database.wordDao(), database.deckDao())
+        WordRepository(
+            wordDao = database.wordDao(),
+            deckDao = database.deckDao(),
+            activeSession = activeSession,
+            database = database,
+        )
+    }
+
+    /** Trợ lý AI WordNest dùng chung cho màn trò chuyện, Flashcard và Điền từ (009 — T014). */
+    val aiAssistantRepository: AiAssistantRepository by lazy {
+        GeminiRepository()
     }
 
     val studyHistoryRoomRepository: StudyHistoryRoomRepository by lazy {
-        StudyHistoryRoomRepository(database.studyHistoryDao())
+        StudyHistoryRoomRepository(database.studyHistoryDao(), appCurrentUserId, activeSession, database = database)
     }
 
-    /** Lịch sử ngày học (DataStore) phục vụ bộ đếm "N ngày ấp" (F15). */
+    /** Kho lưu tiến trình học dở và từ sai cho luồng "Bắt đầu học" ôn tập tổng hợp. */
+    val mixedStudyProgressStore: MixedStudyProgressStore by lazy {
+        DataStoreMixedStudyProgressStore(appContext)
+    }
+
+    /** Lịch sử ngày học (DataStore per-user + đối soát Room) phục vụ bộ đếm "N ngày ấp" (F15). */
     val studyDayRepository: StudyHistoryRepository by lazy {
-        StudyHistoryRepository(appContext)
+        StudyHistoryRepository(
+            context = appContext,
+            currentUserId = appCurrentUserId,
+            historyDao = database.studyHistoryDao(),
+            activeSession = activeSession,
+            zoneProvider = studyClock::zoneId,
+        )
     }
 
     val roomStudyWordSource: StudyWordSource by lazy {
-        RoomStudyWordSource(database.wordDao(), authRepository.currentUserId)
+        RoomStudyWordSource(
+            wordDao = database.wordDao(),
+            currentUserId = appCurrentUserId,
+            zoneProvider = studyClock::zoneId,
+            activeSession = activeSession,
+            database = database,
+        )
     }
 
     val seeder: SampleDataSeeder by lazy {
@@ -91,3 +223,4 @@ class AppContainer(context: Context) {
  */
 fun Application.appContainer(): AppContainer =
     (this as? WordNestApplication)?.container ?: AppContainer(this)
+

@@ -106,7 +106,7 @@ fun StatusChip(
  * - Từ tiếng Anh + phiên âm (1 dòng ellipsis) + huy hiệu [StatusChip] 🥚🐣🕊️
  * - Nghĩa tiếng Việt, câu ví dụ (nếu có), ghi chú (nếu có)
  * - Huy hiệu Tổ chứa từ khi truyền [deckLabel] (dùng ở màn Tìm kiếm toàn cục)
- * - Menu tùy chọn Sửa / Xoá khi truyền [onEdit] / [onDelete].
+ * - Menu tùy chọn Sửa / Xóa khi truyền [onEdit] / [onDelete].
  */
 @Composable
 fun WordRow(

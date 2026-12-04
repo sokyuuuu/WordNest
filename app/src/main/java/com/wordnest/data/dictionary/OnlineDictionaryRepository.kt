@@ -105,7 +105,7 @@ class OnlineDictionaryRepository internal constructor(
             throw ce
         } catch (ioe: IOException) {
             if (offlineMatches.isNotEmpty()) return offlineMatches
-            throw IOException("Không có kết nối mạng để tải gợi ý từ", ioe)
+            throw IOException("Không có kết nối mạng để tải gợi ý từ. Bạn vẫn có thể tự nhập tay.", ioe)
         } catch (_: Exception) {
             emptyList()
         }
@@ -144,7 +144,7 @@ class OnlineDictionaryRepository internal constructor(
             val hasAnyData = !phonetic.isNullOrBlank() || meanings.isNotEmpty() || examples.isNotEmpty()
 
             if (!hasAnyData && dictOutcome.networkFailed && transOutcome.networkFailed) {
-                throw IOException("Không có kết nối mạng — bạn vẫn có thể nhập tay bình thường")
+                throw IOException("Không có kết nối mạng. Bạn vẫn có thể tự nhập tay bình thường.")
             }
 
             WordSuggestionDetails(

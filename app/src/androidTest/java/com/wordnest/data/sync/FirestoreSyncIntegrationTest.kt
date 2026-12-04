@@ -147,7 +147,7 @@ class FirestoreSyncIntegrationTest {
     fun offlineEditIsUploadedAutomaticallyOnReconnect() = runBlocking {
         val connectivity = MutableStateFlow(false)
         firestore.disableNetwork().await()
-        val autoSync = launch { first.runAutoSync(MutableStateFlow(uid), connectivity) }
+        val autoSync = launch { first.runAutoSync(MutableStateFlow<com.wordnest.data.auth.ReadySession?>(com.wordnest.data.auth.ReadySession(uid, 1L)), connectivity) }
         try {
             withTimeout(5_000) { first.isOffline.first { it } }
             seedFirstDevice()

@@ -279,7 +279,7 @@ fun WordFormScreen(
                             termError = null
                             input
                         } else {
-                            termError = "Từ tiếng Anh tối đa ${Constants.MAX_WORD_TERM_LENGTH} ký tự"
+                            termError = "Từ tiếng Anh tối đa ${Constants.MAX_WORD_TERM_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
                             input.take(Constants.MAX_WORD_TERM_LENGTH)
                         }
                         term = cleanInput
@@ -347,7 +347,7 @@ fun WordFormScreen(
                             meaningError = null
                             input
                         } else {
-                            meaningError = "Nghĩa tiếng Việt tối đa ${Constants.MAX_WORD_MEANING_LENGTH} ký tự"
+                            meaningError = "Nghĩa tiếng Việt tối đa ${Constants.MAX_WORD_MEANING_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
                             input.take(Constants.MAX_WORD_MEANING_LENGTH)
                         }
                         meaning = cleanInput
@@ -433,7 +433,7 @@ fun WordFormScreen(
                             phoneticError = null
                             input
                         } else {
-                            phoneticError = "Phiên âm tối đa ${Constants.MAX_WORD_PHONETIC_LENGTH} ký tự"
+                            phoneticError = "Phiên âm tối đa ${Constants.MAX_WORD_PHONETIC_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
                             input.take(Constants.MAX_WORD_PHONETIC_LENGTH)
                         }
                         phonetic = cleanInput
@@ -476,7 +476,7 @@ fun WordFormScreen(
                             exampleError = null
                         } else {
                             example = input.take(Constants.MAX_WORD_EXAMPLE_LENGTH)
-                            exampleError = "Câu ví dụ tối đa ${Constants.MAX_WORD_EXAMPLE_LENGTH} ký tự"
+                            exampleError = "Câu ví dụ tối đa ${Constants.MAX_WORD_EXAMPLE_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
                         }
                     },
                     placeholder = {
@@ -588,9 +588,13 @@ fun WordFormScreen(
     if (showDeleteConfirm && isEditMode) {
         ConfirmDialog(
             title = "Xóa từ vựng?",
-            message = "Bạn có chắc muốn xóa từ \"${term.ifBlank { "này" }}\" khỏi Tổ này? Từ sẽ biến khỏi danh sách, tìm kiếm và thống kê.",
+            message = if (term.isNotBlank()) {
+                "Xóa từ “${term.trim()}” khỏi Tổ này? Từ sẽ mất khỏi Tổ, kết quả tìm kiếm và thống kê."
+            } else {
+                "Xóa từ này khỏi Tổ này? Từ sẽ mất khỏi Tổ, kết quả tìm kiếm và thống kê."
+            },
             confirmText = "Xóa",
-            dismissText = "Huỷ",
+            dismissText = "Hủy",
             onConfirm = {
                 showDeleteConfirm = false
                 didPopOnMissing = true
@@ -663,7 +667,7 @@ private fun SuggestStatusRow(status: WordSuggestStatus) {
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Chưa có gợi ý sẵn cho từ này — bạn vẫn có thể nhập tay",
+                    text = "Chưa có gợi ý sẵn cho từ này. Bạn vẫn có thể tự nhập tay.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

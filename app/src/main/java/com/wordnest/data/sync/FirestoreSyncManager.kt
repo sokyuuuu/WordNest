@@ -8,8 +8,8 @@ import androidx.room.withTransaction
 import com.wordnest.data.local.AppDatabase
 import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
+import com.wordnest.data.auth.ReadySession
 import com.wordnest.data.local.entity.User
-import com.wordnest.util.Constants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +21,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
@@ -49,7 +54,8 @@ internal fun isRemoteNewer(remoteUpdatedAt: String, localUpdatedAt: String): Boo
 }
 
 /**
- * Quản lý đồng bộ 2 chiều (Room ↔ Firestore) và Migration dữ liệu Khách sang Tài khoản.
+ * Quản lý đồng bộ 2 chiều (Room ↔ Firestore) theo phiên đã được cấp quyền ([ReadySession]).
+ * Chuyển dữ liệu khách cũ sang tài khoản thuộc [com.wordnest.data.repository.GuestDataImportRepository].
  */
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class FirestoreSyncManager(
@@ -58,6 +64,10 @@ class FirestoreSyncManager(
     private val remote: SyncRemoteDataSource = FirestoreRemoteDataSource(),
     private val pushDebounceMs: Long = PUSH_DEBOUNCE_MS,
     private val pullDebounceMs: Long = PULL_DEBOUNCE_MS,
+    private val activeSession: StateFlow<ReadySession?>? = null,
+    private val authenticatedUid: () -> String? = {
+        FirebaseAuth.getInstance().currentUser?.takeUnless { it.isAnonymous }?.uid
+    },
 ) {
     private val userDao = database.userDao()
     private val deckDao = database.deckDao()
@@ -99,34 +109,53 @@ class FirestoreSyncManager(
 
     /** Chạy đồng bộ ngoài vòng đời ViewModel để không bị hủy khi màn Đăng nhập đóng. */
     fun runInBackground(block: suspend () -> Unit) {
-        backgroundScope.launch { block() }
+        val lease = activeSession?.value
+        if (activeSession != null && lease == null) return
+        backgroundScope.launch {
+            coroutineScope {
+                val work = launch { block() }
+                if (activeSession != null) launch {
+                    activeSession.first { it != lease }
+                    work.cancel()
+                }
+                work.join()
+                currentCoroutineContext().cancelChildren()
+            }
+        }
     }
 
-    suspend fun runAutoSync(currentUserId: StateFlow<String>) {
-        runAutoSync(currentUserId, connectionChanges())
+    suspend fun runAutoSync(sessions: StateFlow<ReadySession?>) {
+        runAutoSync(sessions, connectionChanges())
     }
 
-    internal suspend fun runAutoSync(currentUserId: StateFlow<String>, connectivity: Flow<Boolean>) {
-        currentUserId.collectLatest { uid ->
+    internal suspend fun runAutoSync(sessions: StateFlow<ReadySession?>, connectivity: Flow<Boolean>) {
+        // Collect null too: closing admission must cancel the previous user's listeners immediately.
+        sessions.collectLatest sessionChanged@ { session ->
             _lastSyncedAt.value = null
             _syncError.value = false
             _isOffline.value = false
-            if (uid == Constants.DEFAULT_USER_ID) return@collectLatest
-            ensureAccount(uid)
+            if (session == null) return@sessionChanged
+            val uid = session.uid
+            try {
+                requireCurrent(uid, session)
 
-            connectivity.distinctUntilChanged().collectLatest { online ->
-                _isOffline.value = !online
-                if (!online) return@collectLatest
+                connectivity.distinctUntilChanged().collectLatest connectionChanged@ { online ->
+                    _isOffline.value = !online
+                    if (!online) return@connectionChanged
 
-                val localChanges = combine(
-                    deckDao.observeAllDecksByUser(uid).distinctUntilChanged(),
-                    wordDao.observeAllWordsByUser(uid).distinctUntilChanged(),
-                    studyHistoryDao.observeAllHistoryByUser(uid).distinctUntilChanged(),
-                    settingDao.observeByUserId(uid).distinctUntilChanged(),
-                ) { _, _, _, _ -> Unit }.debounce(pushDebounceMs)
+                    val localChanges = combine(
+                        deckDao.observeAllDecksByUser(uid).distinctUntilChanged(),
+                        wordDao.observeAllWordsByUser(uid).distinctUntilChanged(),
+                        studyHistoryDao.observeAllHistoryByUser(uid).distinctUntilChanged(),
+                        settingDao.observeByUserId(uid).distinctUntilChanged(),
+                    ) { _, _, _, _ -> Unit }.debounce(pushDebounceMs)
 
-                merge(flowOf(Unit), remote.observeRemoteChanges(uid).debounce(pullDebounceMs), localChanges)
-                    .collect { syncWithCloud(uid) }
+                    merge(flowOf(Unit), remote.observeRemoteChanges(uid).debounce(pullDebounceMs), localChanges)
+                        .collect { syncWithCloud(session) }
+                }
+            } catch (_: SessionInvalidated) {
+                // An SDK snapshot may change before admission emits null. Keep the outer collector alive for B.
+                currentCoroutineContext().ensureActive()
             }
         }
     }
@@ -152,26 +181,39 @@ class FirestoreSyncManager(
         awaitClose { manager.unregisterNetworkCallback(callback) }
     }
 
-    suspend fun syncWithCloud(userId: String): Boolean = runSync {
-        pullFromCloud(userId)
+    suspend fun syncWithCloud(session: ReadySession): Boolean = syncWithCloud(session.uid, session)
+
+    suspend fun syncWithCloud(userId: String): Boolean = syncWithCloud(userId, activeSession?.value)
+
+    private suspend fun syncWithCloud(userId: String, lease: ReadySession?): Boolean = runSync(userId, lease) {
+        pullFromCloud(userId, lease)
         try {
-            pushToCloud(userId)
+            pushToCloud(userId, lease)
         } catch (_: RemoteVersionChangedException) {
             // Another device wrote after our pull. Merge its version before retrying.
-            pullFromCloud(userId)
-            pushToCloud(userId)
+            pullFromCloud(userId, lease)
+            pushToCloud(userId, lease)
         }
     }
 
-    internal suspend fun pushChangesToCloud(userId: String): Boolean = runSync { pushToCloud(userId) }
+    internal suspend fun pushChangesToCloud(userId: String): Boolean {
+        val lease = activeSession?.value
+        return runSync(userId, lease) { pushToCloud(userId, lease) }
+    }
 
-    internal suspend fun pullChangesFromCloud(userId: String): Boolean = runSync { pullFromCloud(userId) }
+    internal suspend fun pullChangesFromCloud(userId: String): Boolean {
+        val lease = activeSession?.value
+        return runSync(userId, lease) { pullFromCloud(userId, lease) }
+    }
 
-    private suspend fun runSync(sync: suspend () -> Unit): Boolean = syncMutex.withLock {
+    private suspend fun runSync(userId: String, lease: ReadySession?, sync: suspend () -> Unit): Boolean = syncMutex.withLock {
         if (_isOffline.value) return@withLock false
+        if (activeSession != null && (lease == null || lease.uid != userId || activeSession.value != lease)) return@withLock false
         _isSyncing.value = true
         try {
+            requireCurrent(userId, lease)
             sync()
+            requireCurrent(userId, lease)
             _syncError.value = false
             _lastSyncedAt.value = Instant.now()
             true
@@ -186,12 +228,15 @@ class FirestoreSyncManager(
         }
     }
 
-    private suspend fun pushToCloud(userId: String) {
+    private suspend fun pushToCloud(userId: String, lease: ReadySession?) {
+        requireCurrent(userId, lease)
         val deckVersions = versionsFor(cloudDeckVersions, userId)
         val changedDecks = deckDao.getAllDecksByUser(userId)
             .filter { canUpload(it.updatedAt, deckVersions[it.deckId]) }
         if (changedDecks.isNotEmpty()) {
+            requireCurrent(userId, lease)
             remote.uploadDecks(userId, changedDecks)
+            requireCurrent(userId, lease)
             changedDecks.forEach { deckVersions[it.deckId] = it.updatedAt }
         }
 
@@ -199,7 +244,9 @@ class FirestoreSyncManager(
         val changedWords = wordDao.getAllWordsByUser(userId)
             .filter { canUpload(it.updatedAt, wordVersions[it.wordId]) }
         if (changedWords.isNotEmpty()) {
+            requireCurrent(userId, lease)
             remote.uploadWords(userId, changedWords)
+            requireCurrent(userId, lease)
             changedWords.forEach { wordVersions[it.wordId] = it.updatedAt }
         }
 
@@ -207,13 +254,17 @@ class FirestoreSyncManager(
         val pendingHistory = studyHistoryDao.getAllHistoryByUser(userId)
             .filter { it.entryId !in pushedEntryIds }
         if (pendingHistory.isNotEmpty()) {
+            requireCurrent(userId, lease)
             remote.uploadStudyHistory(userId, pendingHistory)
+            requireCurrent(userId, lease)
             pushedEntryIds += pendingHistory.map { it.entryId }
         }
 
         val setting = settingDao.getByUserId(userId)
         if (setting != null && canUpload(setting.updatedAt, cloudSettingVersions[userId])) {
+            requireCurrent(userId, lease)
             remote.uploadSetting(userId, setting)
+            requireCurrent(userId, lease)
             cloudSettingVersions[userId] = setting.updatedAt
         }
     }
@@ -221,15 +272,23 @@ class FirestoreSyncManager(
     private fun canUpload(localVersion: String, cloudVersion: String?): Boolean =
         cloudVersion == null || isRemoteNewer(localVersion, cloudVersion)
 
-    private suspend fun pullFromCloud(userId: String) {
+    private suspend fun pullFromCloud(userId: String, lease: ReadySession?) {
+        requireCurrent(userId, lease)
         val remoteDecks = remote.fetchDecks(userId)
+        requireCurrent(userId, lease)
         val remoteWords = remote.fetchWords(userId)
+        requireCurrent(userId, lease)
         val remoteHistory = remote.fetchStudyHistory(userId)
+        requireCurrent(userId, lease)
         val remoteSetting = remote.fetchSetting(userId)
+        requireCurrent(userId, lease)
 
         database.withTransaction {
+            requireCurrent(userId, lease)
             ensureUserRow(userId)
             for (deck in remoteDecks) {
+                requireCurrent(userId, lease)
+                if (deck.userId != userId) continue
                 val local = deckDao.getByIdIncludingDeleted(deck.deckId)
                 if (local == null) {
                     deckDao.insert(deck)
@@ -240,6 +299,7 @@ class FirestoreSyncManager(
 
             val ownedDeckIds = deckDao.getAllDecksByUser(userId).mapTo(mutableSetOf()) { it.deckId }
             for (word in remoteWords) {
+                requireCurrent(userId, lease)
                 if (word.deckId !in ownedDeckIds) continue
                 val local = wordDao.getByIdIncludingDeleted(word.wordId)
                 if (local == null) {
@@ -250,6 +310,7 @@ class FirestoreSyncManager(
             }
 
             if (remoteHistory.isNotEmpty()) {
+                requireCurrent(userId, lease)
                 val localWordIds = wordDao.getAllWordsByUser(userId).mapTo(mutableSetOf()) { it.wordId }
                 val localHistoryIds = studyHistoryDao.getAllHistoryByUser(userId)
                     .mapTo(mutableSetOf()) { it.entryId }
@@ -260,14 +321,17 @@ class FirestoreSyncManager(
             }
 
             if (remoteSetting != null) {
+                requireCurrent(userId, lease)
                 val local = settingDao.getByUserId(userId)
                 if (local == null || isRemoteNewer(remoteSetting.updatedAt, local.updatedAt)) {
                     settingDao.upsert(remoteSetting.copy(userId = userId))
                 }
             }
+            requireCurrent(userId, lease)
         }
 
         // Only mark cloud versions after the Room transaction commits.
+        requireCurrent(userId, lease)
         cloudDeckVersions[userId] = remoteDecks.associate { it.deckId to it.updatedAt }.toMutableMap()
         cloudWordVersions[userId] = remoteWords.associate { it.wordId to it.updatedAt }.toMutableMap()
         pushedHistoryEntryIds[userId] = remoteHistory.mapTo(mutableSetOf()) { it.entryId }
@@ -275,44 +339,18 @@ class FirestoreSyncManager(
         else cloudSettingVersions[userId] = remoteSetting.updatedAt
     }
 
-    /**
-     * Migration dữ liệu từ chế độ Khách (DEFAULT_USER_ID) sang Tài khoản Google (uid).
-     * Chuyển user_id trên Deck; Word chỉ tham chiếu deck_id nên không cần đổi.
-     */
-    suspend fun migrateFromGuestToUserAccount(
-        oldUserId: String = Constants.DEFAULT_USER_ID,
-        newUserId: String
-    ) = syncMutex.withLock {
-        database.withTransaction {
-            ensureUserRow(newUserId)
-            deckDao.migrateUserIdFromTo(oldUserId, newUserId)
-            migrateSetting(oldUserId, newUserId)
+    private suspend fun requireCurrent(userId: String, lease: ReadySession?) {
+        currentCoroutineContext().ensureActive()
+        if (activeSession == null) return // Explicitly ungated seam for existing database/emulator tests.
+        if (lease == null || lease.uid != userId || activeSession.value != lease) {
+            throw SessionInvalidated()
+        }
+        if (authenticatedUid() != userId) {
+            throw SessionInvalidated()
         }
     }
 
-    /**
-     * Gộp cài đặt Khách sang Tài khoản. Nếu tài khoản đã có cài đặt thì giữ bản mới hơn
-     * (Last-Write-Wins); dòng cài đặt Khách luôn được dọn để không lẫn sang lần sau.
-     */
-    private suspend fun migrateSetting(oldUserId: String, newUserId: String) {
-        val guest = settingDao.getByUserId(oldUserId) ?: return
-        val account = settingDao.getByUserId(newUserId)
-        if (account == null) {
-            settingDao.upsert(guest.copy(userId = newUserId))
-        } else if (isRemoteNewer(guest.updatedAt, account.updatedAt)) {
-            settingDao.upsert(
-                account.copy(
-                    reminderEnable = guest.reminderEnable,
-                    reminderTime = guest.reminderTime,
-                    darkMode = guest.darkMode,
-                    ttsEnable = guest.ttsEnable,
-                    autoSuggestEnabled = guest.autoSuggestEnabled,
-                    updatedAt = guest.updatedAt,
-                )
-            )
-        }
-        settingDao.deleteByUserId(oldUserId)
-    }
+    private class SessionInvalidated : CancellationException("Session invalidated")
 
     /** Bảng phiên bản Cloud của từng người dùng (tạo mới khi cần). */
     private fun versionsFor(

@@ -5,6 +5,8 @@ import com.wordnest.BaseDbTest
 import com.wordnest.data.local.entity.Deck
 import com.wordnest.data.local.entity.StudyHistory
 import com.wordnest.data.local.entity.Word
+import com.wordnest.data.local.entity.User
+import kotlinx.coroutines.flow.first
 import com.wordnest.util.WordStatus
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -75,7 +77,7 @@ class StudyHistoryDaoTest : BaseDbTest() {
 
     @Test
     fun observeAccuracy_returnsZeroWhenEmpty() = runTest {
-        historyDao.observeAccuracy().test {
+        historyDao.observeAccuracy(testUserId).test {
             assertEquals(0.0, awaitItem(), 0.0001)
             cancelAndIgnoreRemainingEvents()
         }
@@ -92,7 +94,7 @@ class StudyHistoryDaoTest : BaseDbTest() {
             )
         )
 
-        historyDao.observeAccuracy().test {
+        historyDao.observeAccuracy(testUserId).test {
             assertEquals(0.75, awaitItem(), 0.0001)
             cancelAndIgnoreRemainingEvents()
         }
@@ -108,7 +110,7 @@ class StudyHistoryDaoTest : BaseDbTest() {
             )
         )
 
-        historyDao.observeRecentActivity(limit = 2).test {
+        historyDao.observeRecentActivity(limit = 2, userId = testUserId).test {
             val items = awaitItem()
             assertEquals(2, items.size)
 
@@ -139,7 +141,7 @@ class StudyHistoryDaoTest : BaseDbTest() {
             )
         )
 
-        historyDao.observeWordsToReview(limit = 20).test {
+        historyDao.observeWordsToReview(limit = 20, userId = testUserId).test {
             val words = awaitItem()
             assertEquals(listOf("w1", "w2"), words.map { it.wordId })
             cancelAndIgnoreRemainingEvents()
@@ -158,28 +160,28 @@ class StudyHistoryDaoTest : BaseDbTest() {
 
         // Xoá mềm w1 -> chỉ còn w2 (wrong) + w3 (correct) => accuracy = 0.5
         wordDao.softDelete("w1", "2026-04-21T00:00:00Z")
-        historyDao.observeAccuracy().test {
+        historyDao.observeAccuracy(testUserId).test {
             assertEquals(0.5, awaitItem(), 0.0001)
             cancelAndIgnoreRemainingEvents()
         }
-        historyDao.observeWordsToReview().test {
+        historyDao.observeWordsToReview(userId = testUserId).test {
             assertEquals(listOf("w2"), awaitItem().map { it.wordId })
             cancelAndIgnoreRemainingEvents()
         }
 
         // Xoá mềm cả Tổ d-travel -> chỉ còn w3 (correct) => accuracy = 1.0, wordsToReview rỗng
         deckDao.softDeleteWithWords("d-travel", "2026-04-21T01:00:00Z")
-        historyDao.observeAccuracy().test {
+        historyDao.observeAccuracy(testUserId).test {
             assertEquals(1.0, awaitItem(), 0.0001)
             cancelAndIgnoreRemainingEvents()
         }
-        historyDao.observeRecentActivity(limit = 10).test {
+        historyDao.observeRecentActivity(limit = 10, userId = testUserId).test {
             val activities = awaitItem()
             assertEquals(1, activities.size)
             assertEquals("ubiquitous", activities.first().term)
             cancelAndIgnoreRemainingEvents()
         }
-        historyDao.observeWordsToReview().test {
+        historyDao.observeWordsToReview(userId = testUserId).test {
             assertTrue(awaitItem().isEmpty())
             cancelAndIgnoreRemainingEvents()
         }
@@ -193,5 +195,55 @@ class StudyHistoryDaoTest : BaseDbTest() {
         wordDao.deleteById("w1")
         assertTrue(historyDao.getByWordId("w1").isEmpty())
         assertEquals(0, historyDao.countAll())
+    }
+
+    @Test
+    fun historyQueriesAndWritesAreScopedToOwner() = runTest {
+        db.userDao().insert(User(userId = "user-b", email = "b@wordnest.local", createAt = "2026-01-01T00:00:00Z"))
+        deckDao.insert(Deck("deck-b", "user-b", "Tổ B", createAt = "2026-01-01T00:00:00Z"))
+        wordDao.insert(Word("word-b", "deck-b", "bird", "chim", createAt = "2026-01-01T00:00:00Z"))
+        historyDao.record(StudyHistory("history-a", "w1", "correct", "quiz", "2026-01-01T00:00:00Z"))
+        historyDao.record(StudyHistory("history-b", "word-b", "wrong", "quiz", "2026-01-02T00:00:00Z"))
+
+        assertEquals(1.0, awaitReal { historyDao.observeAccuracy(testUserId).first() }, 0.0001)
+        assertEquals(0.0, awaitReal { historyDao.observeAccuracy("user-b").first() }, 0.0001)
+        assertEquals(listOf("airport"), awaitReal { historyDao.observeRecentActivity(userId = testUserId).first() }.map { it.term })
+        assertTrue(awaitReal { historyDao.observeWordsToReview(userId = testUserId).first() }.isEmpty())
+        assertEquals(listOf("word-b"), awaitReal { historyDao.observeWordsToReview(userId = "user-b").first() }.map { it.wordId })
+        historyDao.recordForUser("wrong-owner", "word-b", "correct", "quiz", "2026-01-03T00:00:00Z", testUserId)
+        assertEquals(listOf("history-b"), historyDao.getByWordId("word-b").map { it.entryId })
+    }
+
+    @Test
+    fun getByEntryId_insertAbort_insertIgnore_andGetCreatedAtByUserIncludeSoftDeleted() = runTest {
+        db.userDao().insert(User(userId = "user-b", email = "b2@wordnest.local", createAt = "2026-01-01T00:00:00Z"))
+        deckDao.insert(Deck("deck-b", "user-b", "Tổ B", createAt = "2026-01-01T00:00:00Z"))
+        wordDao.insert(Word("word-b", "deck-b", "bird", "chim", createAt = "2026-01-01T00:00:00Z"))
+
+        val entry = StudyHistory("det-1", "w1", "correct", "flashcard", "2026-05-10T10:00:00Z")
+        historyDao.insertAbort(entry)
+        assertEquals(entry, historyDao.getByEntryId("det-1"))
+
+        // insertAbort không được ghi đè khi trùng entry_id
+        var threwConstraint = false
+        try {
+            historyDao.insertAbort(entry.copy(result = "wrong"))
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            threwConstraint = true
+        }
+        assertTrue("insertAbort must reject duplicate entry_id", threwConstraint)
+        assertEquals("correct", historyDao.getByEntryId("det-1")?.result)
+
+        // insertIgnore trả -1L khi trùng và giữ nguyên bản ghi gốc
+        val ignoredRowId = historyDao.insertIgnore(entry.copy(result = "wrong"))
+        assertEquals(-1L, ignoredRowId)
+        assertEquals("correct", historyDao.getByEntryId("det-1")?.result)
+
+        // Thêm lịch sử của user-b và xóa mềm w1 của testUserId -> getCreatedAtByUser vẫn giữ ngày cho đúng user
+        historyDao.insertAbort(StudyHistory("det-b", "word-b", "wrong", "quiz", "2026-05-11T10:00:00Z"))
+        wordDao.softDelete("w1", "2026-05-12T00:00:00Z")
+
+        assertEquals(listOf("2026-05-10T10:00:00Z"), historyDao.getCreatedAtByUser(testUserId))
+        assertEquals(listOf("2026-05-11T10:00:00Z"), historyDao.getCreatedAtByUser("user-b"))
     }
 }

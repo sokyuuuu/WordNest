@@ -1,55 +1,46 @@
 package com.wordnest.util
 
+import com.wordnest.data.study.SrsEngine
 import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 
 /**
- * Quy tắc chuyển trạng thái của từ (F11), theo quyết định đã chốt:
- * - Lên hạng dựa trên thời gian học đều đặn (chuỗi ngày tương tự Duolingo).
- * - Đánh dấu "chưa thuộc" không làm giảm trạng thái.
- * - Không học trong khoảng [IDLE_DEMOTE_DAYS] ngày thì trạng thái giảm một bậc.
+ * Quy tắc chuyển trạng thái bậc chim theo SRS của từng từ (FR-004, FR-005).
  *
- * Ngưỡng số ngày là giá trị mặc định, còn chờ nhóm xác nhận (TC11-02, TC11-03, TC11-05).
+ * Từ gói 006 trở đi:
+ * - Không nâng hạng theo chuỗi ngày toàn tài khoản (eggDay) và không tự hạ hạng khi mở màn hình (idle demotion).
+ * - Mọi chuyển bậc trong luồng học đều đi qua [SrsEngine.review]:
+ *   - Đúng đủ điều kiện: Chim non khi `correctStreak >= 2` và `intervalDays >= 6`;
+ *     Chim bay khi `correctStreak >= 4` và `intervalDays >= 21`.
+ *   - Sai: giảm tối đa 1 bậc (`BIRD -> CHICK -> EGG -> EGG`).
  */
 object StudyProgression {
 
-    const val CHICK_PROMOTION_STREAK = 3
-    const val BIRD_PROMOTION_STREAK = 7
-    const val IDLE_DEMOTE_DAYS = 7L
+    const val CHICK_MIN_STREAK = SrsEngine.CHICK_MIN_STREAK
+    const val CHICK_MIN_INTERVAL_DAYS = SrsEngine.CHICK_MIN_INTERVAL_DAYS
+    const val BIRD_MIN_STREAK = SrsEngine.BIRD_MIN_STREAK
+    const val BIRD_MIN_INTERVAL_DAYS = SrsEngine.BIRD_MIN_INTERVAL_DAYS
 
-    /**
-     * Trạng thái mới của từ sau khi được đánh dấu "đã thuộc".
-     * Chỉ nâng hạng, không bao giờ hạ hạng.
-     */
-    fun promote(current: WordStatus, streakDays: Int): WordStatus {
-        val target = when {
-            streakDays >= BIRD_PROMOTION_STREAK -> WordStatus.BIRD
-            streakDays >= CHICK_PROMOTION_STREAK -> WordStatus.CHICK
-            else -> current
-        }
+    /** Tính trạng thái mới cho câu đúng đủ điều kiện theo ngưỡng [SrsEngine]. Không bao giờ hạ bậc. */
+    fun statusForEligibleCorrect(
+        current: WordStatus,
+        newCorrectStreak: Int,
+        newIntervalDays: Int,
+    ): WordStatus {
+        val target = SrsEngine.targetStatusFor(newCorrectStreak, newIntervalDays)
         return if (target.ordinal > current.ordinal) target else current
     }
 
-    /**
-     * Giảm một bậc nếu từ không được học trong [IDLE_DEMOTE_DAYS] ngày.
-     * Sau khi giảm hạng, tính lại khoảng chờ từ ngày giảm.
-     * Trứng là mức thấp nhất nên không giảm thêm.
-     */
-    fun demoteIfIdle(
-        current: WordStatus,
-        lastStudied: LocalDate?,
-        today: LocalDate,
-        lastDemotedOn: LocalDate? = null,
-    ): WordStatus {
-        lastStudied ?: return current
-        val idleSince = maxOf(lastStudied, lastDemotedOn ?: lastStudied)
-        val idleDays = ChronoUnit.DAYS.between(idleSince, today)
-        return if (idleDays >= IDLE_DEMOTE_DAYS) current.demote() else current
-    }
+    /** Giảm tối đa một bậc khi trả lời sai (FR-004). */
+    fun demoteOnWrong(current: WordStatus): WordStatus =
+        SrsEngine.demoteOneLevel(current)
 
-    private fun WordStatus.demote(): WordStatus = when (this) {
-        WordStatus.BIRD -> WordStatus.CHICK
-        WordStatus.CHICK -> WordStatus.EGG
-        WordStatus.EGG -> WordStatus.EGG
-    }
+    /**
+     * Chính sách 006 (FR-005): mở màn hình hoặc bỏ học lâu KHÔNG tự sửa trạng thái bậc chim;
+     * hàm này giữ nguyên [current] để mọi caller cũ không gây side effect khi đọc.
+     */
+    @Deprecated(
+        message = "006 loại bỏ idle demotion khi đọc; dùng SrsEngine.review khi chấm câu.",
+    )
+    fun demoteIfIdle(current: WordStatus, lastStudied: LocalDate?, today: LocalDate): WordStatus =
+        current
 }

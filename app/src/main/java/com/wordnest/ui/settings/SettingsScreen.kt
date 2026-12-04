@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -69,7 +70,7 @@ import com.wordnest.BuildConfig
 import com.wordnest.ui.components.WnCard
 import com.wordnest.ui.components.WnSectionLabel
 import com.wordnest.ui.components.WnTextLink
-import com.google.firebase.auth.FirebaseUser
+import com.wordnest.data.auth.ReadySession
 import com.wordnest.viewmodel.AuthViewModel
 import com.wordnest.viewmodel.SettingsViewModel
 import com.wordnest.viewmodel.SyncUiState
@@ -83,12 +84,11 @@ import java.time.LocalTime
  * Cài đặt (F18): nhóm "Tài khoản" — "Nhắc học" — "Giao diện" — "Về WordNest",
  * mỗi hàng có ô icon màu riêng và công tắc xanh theo Figma.
  *
- * FB2: nhóm Tài khoản hiện trạng thái đăng nhập; chưa đăng nhập thì bấm vào mở
- * màn Đăng nhập, đã đăng nhập thì cho xem tên + đăng xuất.
+ * 008: Cài đặt chỉ mở trong phiên đã được cấp quyền ([ReadySession]); nút Đăng xuất
+ * và Đồng bộ ngay ủy quyền về cùng coordinator phiên, không có lối đăng nhập/khách độc lập.
  */
 @Composable
 fun SettingsScreen(
-    onLoginClick: () -> Unit = {},
     viewModel: SettingsViewModel = viewModel(),
     authViewModel: AuthViewModel = viewModel(),
 ) {
@@ -144,9 +144,8 @@ fun SettingsScreen(
         )
 
         AccountSection(
-            user = authViewModel.user.collectAsStateWithLifecycle().value,
+            session = authViewModel.activeSession.collectAsStateWithLifecycle().value,
             syncState = authViewModel.syncState.collectAsStateWithLifecycle().value,
-            onLoginClick = onLoginClick,
             onSignOut = authViewModel::signOut,
             onSyncNow = authViewModel::syncNow,
         )
@@ -185,7 +184,7 @@ fun SettingsScreen(
                     exit = shrinkVertically(),
                 ) {
                     Text(
-                        text = "Chưa được cấp quyền thông báo. Bạn sẽ không nhận được nhắc học. Hãy bật quyền trong cài đặt của điện thoại.",
+                        text = "Chưa được cấp quyền thông báo nên bạn sẽ không nhận được nhắc học. Hãy bật quyền trong Cài đặt của điện thoại.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
@@ -323,29 +322,28 @@ fun SettingsScreen(
 }
 
 /**
- * Nhóm Tài khoản (FB2): chưa đăng nhập → bấm mở màn Đăng nhập; đã đăng nhập →
- * huy hiệu chữ cái đầu + tên + nút đăng xuất.
+ * Nhóm Tài khoản (008): hiển thị hồ sơ từ [ReadySession], nút đăng xuất về coordinator
+ * và trạng thái đồng bộ (vô hiệu hóa khi phiên không sẵn sàng).
  */
 @Composable
 private fun AccountSection(
-    user: FirebaseUser?,
+    session: ReadySession?,
     syncState: SyncUiState,
-    onLoginClick: () -> Unit,
-    onSignOut: () -> Unit,
+    onSignOut: (ReadySession) -> Unit,
     onSyncNow: () -> Unit,
 ) {
+    val profile = session?.profile
     WnSectionLabel("Tài khoản")
     WnCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp)
-                    .then(if (user == null) Modifier.clickable(onClick = onLoginClick) else Modifier),
+                    .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (user == null) {
+                if (session == null) {
                     IconTile(
                         icon = Icons.Filled.AccountCircle,
                         background = MaterialTheme.colorScheme.primaryContainer,
@@ -353,17 +351,16 @@ private fun AccountSection(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Chưa đăng nhập",
+                            text = "Phiên đang đóng",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Dữ liệu chỉ lưu trên máy này",
+                            text = "Đang quay lại màn hình đăng nhập…",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    WnTextLink(text = "Đăng nhập", onClick = onLoginClick)
                 } else {
                     Box(
                         modifier = Modifier
@@ -373,11 +370,11 @@ private fun AccountSection(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = (user.displayName ?: "?").take(1).uppercase(),
+                            text = (profile?.displayName?.takeIf { it.isNotBlank() } ?: "?").take(1).uppercase(),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                         )
-                        user.photoUrl?.let { photoUrl ->
+                        profile?.photoUrl?.takeIf { it.isNotBlank() }?.let { photoUrl ->
                             AsyncImage(
                                 model = photoUrl,
                                 contentDescription = null,
@@ -388,23 +385,25 @@ private fun AccountSection(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = user.displayName ?: "Người dùng",
+                            text = profile?.displayName?.takeIf { it.isNotBlank() } ?: "Người dùng",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = user.email ?: "",
+                            text = profile?.email ?: "",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    WnTextLink(text = "Đăng xuất", onClick = onSignOut)
+                    SignOutAction(session = session, onSignOut = onSignOut)
                 }
             }
 
-            if (user != null) {
-                SyncStatusRow(syncState = syncState, onSyncNow = onSyncNow)
-            }
+            SyncStatusRow(
+                syncState = syncState,
+                canSync = session != null,
+                onSyncNow = onSyncNow,
+            )
         }
     }
 }
@@ -413,6 +412,7 @@ private fun AccountSection(
 @Composable
 private fun SyncStatusRow(
     syncState: SyncUiState,
+    canSync: Boolean,
     onSyncNow: () -> Unit,
 ) {
     Row(
@@ -423,6 +423,24 @@ private fun SyncStatusRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when {
+            !canSync -> {
+                Text(
+                    text = "Đồng bộ đang tạm dừng",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onSyncNow,
+                    enabled = false,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.tertiary,
+                    ),
+                ) {
+                    Text(text = "Đồng bộ ngay", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
             syncState.isOffline -> {
                 Column {
                     Text(
@@ -447,7 +465,7 @@ private fun SyncStatusRow(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = "Đang đồng bộ dữ liệu...",
+                    text = "Đang đồng bộ dữ liệu…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -455,7 +473,7 @@ private fun SyncStatusRow(
 
             syncState.hasError -> {
                 Text(
-                    text = "Đồng bộ thất bại. Kiểm tra kết nối mạng.",
+                    text = "Đồng bộ thất bại. Hãy kiểm tra kết nối mạng rồi thử lại.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.weight(1f),

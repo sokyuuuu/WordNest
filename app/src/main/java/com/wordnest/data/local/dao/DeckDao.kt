@@ -42,6 +42,10 @@ interface DeckDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(decks: List<Deck>)
 
+    /** Chèn Tổ mới với chiến lược ABORT cho clone/tạo mới, tránh ghi đè và kích hoạt CASCADE ngoài ý muốn. */
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertNewDeck(deck: Deck)
+
     @Delete
     suspend fun delete(deck: Deck)
 
@@ -78,7 +82,11 @@ interface DeckDao {
         SELECT d.*,
                COUNT(w.word_id) AS word_count,
                COUNT(CASE WHEN w.status IS NOT NULL AND LOWER(w.status) != 'egg' THEN 1 END) AS learned_count,
-               COUNT(CASE WHEN w.next_review_at IS NOT NULL AND w.next_review_at <= :today THEN 1 END) AS due_count
+               COUNT(CASE WHEN w.word_id IS NOT NULL AND (
+                   w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+                   OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+                   OR w.next_review_at <= :today
+               ) THEN 1 END) AS due_count
         FROM Deck d
         LEFT JOIN Word w ON w.deck_id = d.deck_id AND w.deleted = 0
         WHERE d.user_id = :userId AND d.deleted = 0
@@ -91,7 +99,11 @@ interface DeckDao {
         SELECT d.*,
                COUNT(w.word_id) AS word_count,
                COUNT(CASE WHEN w.status IS NOT NULL AND LOWER(w.status) != 'egg' THEN 1 END) AS learned_count,
-               COUNT(CASE WHEN w.next_review_at IS NOT NULL AND w.next_review_at <= :today THEN 1 END) AS due_count
+               COUNT(CASE WHEN w.word_id IS NOT NULL AND (
+                   w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+                   OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+                   OR w.next_review_at <= :today
+               ) THEN 1 END) AS due_count
         FROM Deck d
         LEFT JOIN Word w ON w.deck_id = d.deck_id AND w.deleted = 0
         WHERE d.deck_id = :deckId AND d.deleted = 0
@@ -104,7 +116,11 @@ interface DeckDao {
         SELECT d.*,
                COUNT(w.word_id) AS word_count,
                COUNT(CASE WHEN w.status IS NOT NULL AND LOWER(w.status) != 'egg' THEN 1 END) AS learned_count,
-               COUNT(CASE WHEN w.next_review_at IS NOT NULL AND w.next_review_at <= :today THEN 1 END) AS due_count
+               COUNT(CASE WHEN w.word_id IS NOT NULL AND (
+                   w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+                   OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+                   OR w.next_review_at <= :today
+               ) THEN 1 END) AS due_count
         FROM Deck d
         LEFT JOIN Word w ON w.deck_id = d.deck_id AND w.deleted = 0
         WHERE d.deck_id = :deckId AND d.deleted = 0
@@ -145,7 +161,11 @@ interface DeckDao {
         SELECT d.*,
                COUNT(w.word_id) AS word_count,
                COUNT(CASE WHEN w.status IS NOT NULL AND LOWER(w.status) != 'egg' THEN 1 END) AS learned_count,
-               COUNT(CASE WHEN w.next_review_at IS NOT NULL AND w.next_review_at <= :today THEN 1 END) AS due_count
+               COUNT(CASE WHEN w.word_id IS NOT NULL AND (
+                   w.last_reviewed_at IS NULL OR TRIM(w.last_reviewed_at) = ''
+                   OR w.next_review_at IS NULL OR TRIM(w.next_review_at) = ''
+                   OR w.next_review_at <= :today
+               ) THEN 1 END) AS due_count
         FROM Deck d
         LEFT JOIN Word w ON w.deck_id = d.deck_id AND w.deleted = 0
         WHERE d.user_id = :userId

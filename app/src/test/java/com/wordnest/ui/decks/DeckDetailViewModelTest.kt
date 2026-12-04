@@ -1,11 +1,21 @@
 package com.wordnest.ui.decks
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import com.wordnest.BaseDbTest
+import com.wordnest.data.auth.ReadySession
+import com.wordnest.data.local.entity.User
 import com.wordnest.data.local.entity.Word
 import com.wordnest.data.repository.DeckRepository
+import com.wordnest.data.repository.StudySessionRepository
 import com.wordnest.data.repository.WordRepository
+import com.wordnest.data.study.DeckStudyFixtures
 import com.wordnest.data.study.RoomStudyWordSource
+import com.wordnest.data.study.StudyEligibilityStatus
+import com.wordnest.data.study.StudyModeUnavailableReason
+import com.wordnest.data.study.StudyScope
+import com.wordnest.data.study.StudySessionMode
+import com.wordnest.data.study.SystemStudyClock
 import com.wordnest.util.WordStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -45,7 +55,7 @@ class DeckDetailViewModelTest : BaseDbTest() {
             tick++
             "2026-04-20T10:00:%02dZ".format(tick)
         }
-        deckRepo = DeckRepository(db.deckDao(), nowProvider, { "2026-04-20" })
+        deckRepo = DeckRepository(db.deckDao(), db, nowProvider, { "2026-04-20" })
         wordRepo = WordRepository(db.wordDao(), db.deckDao(), nowProvider, { "2026-04-20" })
     }
 
@@ -169,9 +179,19 @@ class DeckDetailViewModelTest : BaseDbTest() {
         assertEquals(0, initial.learnedWords)
         assertEquals(0f, initial.progressPercent, 0.0001f)
 
-        // Sau 1 buổi học, trạng thái từ đổi sang CHICK rồi BIRD -> DeckDetail tự cập nhật qua Flow
-        val studyWord = awaitReal { studySource.words().first { it.size == 2 } }.first { it.id == w1.wordId }
-        studySource.save(studyWord.copy(status = WordStatus.BIRD))
+        // Sau 1 buổi học, trạng thái từ đổi sang BIRD qua Room SRS -> DeckDetail tự cập nhật qua Flow
+        db.wordDao().updateSrsReviewProgress(
+            wordId = w1.wordId,
+            userId = testUserId,
+            status = WordStatus.BIRD.storage,
+            correctStreak = 4,
+            wrongCount = 0,
+            intervalDays = 21,
+            nextReviewAt = "2026-05-11",
+            lastReviewedAt = "2026-04-20T10:00:00Z",
+            easeFactor = 2.5,
+            updatedAt = "2026-04-20T10:00:00Z",
+        )
 
         val updated = awaitReal { vm.uiState.first { it.birdCount == 1 } }
         assertEquals(1, updated.eggCount)
@@ -192,5 +212,161 @@ class DeckDetailViewModelTest : BaseDbTest() {
         assertThrows(IllegalArgumentException::class.java) {
             factory.create(DummyViewModel::class.java)
         }
+    }
+
+    @Test
+    fun defaultSelection_isAllScope_andSingleWordDeckEnablesFlashcardAndTypeInWhileDisablingQuiz() = runTest {
+        val clock = SystemStudyClock(
+            instantProvider = { DeckStudyFixtures.NOW_INSTANT },
+            zoneProvider = { DeckStudyFixtures.ZONE_UTC },
+        )
+        val sessions = MutableStateFlow<ReadySession?>(ReadySession(testUserId, 1L))
+        val uidFlow = MutableStateFlow(testUserId)
+        val scopedDeckRepo = DeckRepository(db.deckDao(), db, activeSession = sessions, dayFlow = clock.currentDay)
+        val scopedWordRepo = WordRepository(db.wordDao(), db.deckDao(), activeSession = sessions)
+        val sessionRepo = StudySessionRepository(db, clock = clock, currentUserId = uidFlow, activeSession = sessions)
+
+        val deck = scopedDeckRepo.createDeck(testUserId, "Tổ 1 từ").getOrThrow()
+        scopedWordRepo.addWord(deck.deckId, "anchor", "mỏ neo").getOrThrow()
+
+        val vm = DeckDetailViewModel(
+            deckId = deck.deckId,
+            deckRepository = scopedDeckRepo,
+            wordRepository = scopedWordRepo,
+            studySessionProvider = sessionRepo,
+            studyClock = clock,
+            currentUserId = uidFlow,
+            activeSession = sessions,
+        )
+
+        val state = awaitReal { vm.uiState.first { !it.isLoading && it.totalWords == 1 } }
+        assertEquals(StudyScope.ALL, state.studyScope)
+        assertTrue(state.studyEligibility.flashcard.enabled)
+        assertTrue(state.studyEligibility.typeIn.enabled)
+        assertFalse(state.studyEligibility.quiz.enabled)
+        assertTrue(state.studyEligibility.quiz.reason is StudyModeUnavailableReason.NotEnoughDistinctMeanings)
+        assertTrue(state.canOpenStudyMode(StudySessionMode.FLASHCARD))
+        assertTrue(state.canOpenStudyMode(StudySessionMode.TYPE_IN))
+        assertFalse(state.canOpenStudyMode(StudySessionMode.QUIZ))
+        assertNotNull(state.availabilityFor(StudySessionMode.QUIZ).reasonMessage)
+    }
+
+    @Test
+    fun oneDueTargetWithFourDistinctBankMeanings_enablesAllThreeModesInDeck() = runTest {
+        val clock = SystemStudyClock(
+            instantProvider = { DeckStudyFixtures.NOW_INSTANT },
+            zoneProvider = { DeckStudyFixtures.ZONE_UTC },
+        )
+        val sessions = MutableStateFlow<ReadySession?>(ReadySession(testUserId, 1L))
+        val uidFlow = MutableStateFlow(testUserId)
+        val scopedDeckRepo = DeckRepository(db.deckDao(), db, activeSession = sessions, dayFlow = clock.currentDay)
+        val scopedWordRepo = WordRepository(db.wordDao(), db.deckDao(), activeSession = sessions)
+        val sessionRepo = StudySessionRepository(db, clock = clock, currentUserId = uidFlow, activeSession = sessions)
+
+        val deck = scopedDeckRepo.createDeck(testUserId, "Tổ 1 hạn 4 nghĩa").getOrThrow()
+        db.wordDao().insertAll(DeckStudyFixtures.oneDueFourDistinctMeaningsWords(deck.deckId, DeckStudyFixtures.TODAY))
+
+        val vm = DeckDetailViewModel(
+            deckId = deck.deckId,
+            deckRepository = scopedDeckRepo,
+            wordRepository = scopedWordRepo,
+            studySessionProvider = sessionRepo,
+            studyClock = clock,
+            currentUserId = uidFlow,
+            activeSession = sessions,
+        )
+
+        val state = awaitReal { vm.uiState.first { !it.isLoading && it.totalWords == 4 } }
+        assertEquals(StudyScope.ALL, state.studyScope)
+        assertEquals(1, state.dueTargetCount)
+        assertEquals(4, state.distinctMeaningCount)
+        assertTrue(state.studyEligibility.flashcard.enabled)
+        assertTrue(state.studyEligibility.typeIn.enabled)
+        assertTrue(state.studyEligibility.quiz.enabled)
+    }
+
+    @Test
+    fun allFutureWords_deckDetailAlwaysUsesAllScopeAndEnablesAllThreeModesDirectly() = runTest {
+        val clock = SystemStudyClock(
+            instantProvider = { DeckStudyFixtures.NOW_INSTANT },
+            zoneProvider = { DeckStudyFixtures.ZONE_UTC },
+        )
+        val sessions = MutableStateFlow<ReadySession?>(ReadySession(testUserId, 1L))
+        val uidFlow = MutableStateFlow(testUserId)
+        val scopedDeckRepo = DeckRepository(db.deckDao(), db, activeSession = sessions, dayFlow = clock.currentDay)
+        val scopedWordRepo = WordRepository(db.wordDao(), db.deckDao(), activeSession = sessions)
+        val sessionRepo = StudySessionRepository(db, clock = clock, currentUserId = uidFlow, activeSession = sessions)
+
+        val deck = scopedDeckRepo.createDeck(testUserId, "Tổ hẹn tương lai").getOrThrow()
+        val futureWords = DeckStudyFixtures.oneDueFourDistinctMeaningsWords(deck.deckId, DeckStudyFixtures.TODAY)
+            .map { it.copy(nextReviewAt = DeckStudyFixtures.TODAY.plusDays(7).toString(), lastReviewedAt = "2026-05-19T08:00:00Z") }
+        db.wordDao().insertAll(futureWords)
+
+        val vm = DeckDetailViewModel(
+            deckId = deck.deckId,
+            deckRepository = scopedDeckRepo,
+            wordRepository = scopedWordRepo,
+            studySessionProvider = sessionRepo,
+            studyClock = clock,
+            currentUserId = uidFlow,
+            activeSession = sessions,
+        )
+
+        val state = awaitReal { vm.uiState.first { !it.isLoading && it.totalWords == 4 } }
+        assertEquals(StudyScope.ALL, state.studyScope)
+        assertEquals(StudyEligibilityStatus.READY, state.studyEligibility.status)
+        assertTrue(state.canOpenStudyMode(StudySessionMode.FLASHCARD))
+        assertTrue(state.canOpenStudyMode(StudySessionMode.QUIZ))
+        assertTrue(state.canOpenStudyMode(StudySessionMode.TYPE_IN))
+    }
+
+    @Test
+    fun otherUserDeck_isMarkedMissingAndForbiddenWithoutLeakingNameOrWords() = runTest {
+        db.userDao().insert(User("other-owner", "other@fixture.invalid", createAt = "2026-05-01T00:00:00Z"))
+        val otherDeck = DeckStudyFixtures.deck("deck-secret", "other-owner", "Tổ Bí Mật")
+        db.deckDao().insert(otherDeck)
+        db.wordDao().insertAll(DeckStudyFixtures.singleWordDeckWords("deck-secret"))
+
+        val clock = SystemStudyClock(
+            instantProvider = { DeckStudyFixtures.NOW_INSTANT },
+            zoneProvider = { DeckStudyFixtures.ZONE_UTC },
+        )
+        val sessions = MutableStateFlow<ReadySession?>(ReadySession(testUserId, 1L))
+        val uidFlow = MutableStateFlow(testUserId)
+        val scopedDeckRepo = DeckRepository(db.deckDao(), db, activeSession = sessions, dayFlow = clock.currentDay)
+        val scopedWordRepo = WordRepository(db.wordDao(), db.deckDao(), activeSession = sessions)
+        val sessionRepo = StudySessionRepository(db, clock = clock, currentUserId = uidFlow, activeSession = sessions)
+
+        val vm = DeckDetailViewModel(
+            deckId = "deck-secret",
+            deckRepository = scopedDeckRepo,
+            wordRepository = scopedWordRepo,
+            studySessionProvider = sessionRepo,
+            studyClock = clock,
+            currentUserId = uidFlow,
+            activeSession = sessions,
+        )
+
+        val state = awaitReal { vm.uiState.first { !it.isLoading } }
+        assertTrue(state.isMissing)
+        assertNull(state.deck)
+        assertTrue(state.words.isEmpty())
+        assertFalse(state.canOpenStudyMode(StudySessionMode.FLASHCARD))
+        assertFalse(state.canOpenStudyMode(StudySessionMode.QUIZ))
+        assertFalse(state.canOpenStudyMode(StudySessionMode.TYPE_IN))
+    }
+
+    @Test
+    fun deckDetail_alwaysUsesAllScopeAcrossRecreation() = runTest {
+        val deck = deckRepo.createDeck(testUserId, "IELTS").getOrThrow()
+        val handle = SavedStateHandle()
+
+        val vm1 = DeckDetailViewModel(deck.deckId, deckRepo, wordRepo, savedStateHandle = handle)
+        val first = awaitReal { vm1.uiState.first { !it.isLoading } }
+        assertEquals(StudyScope.ALL, first.studyScope)
+
+        val vm2 = DeckDetailViewModel(deck.deckId, deckRepo, wordRepo, savedStateHandle = handle)
+        val restored = awaitReal { vm2.uiState.first { !it.isLoading } }
+        assertEquals(StudyScope.ALL, restored.studyScope)
     }
 }

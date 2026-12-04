@@ -41,7 +41,7 @@ import kotlin.math.roundToInt
 
 /**
  * Thẻ hiển thị 1 Tổ từ vựng (F03): biểu tượng màu pastel, tên Tổ, mô tả (nếu có),
- * số từ + số từ cần ôn, tỉ lệ % đã thuộc với [WnProgressBar] và menu Sửa / Xoá.
+ * số từ + số từ cần ôn, tỷ lệ % đã thuộc với [WnProgressBar] và menu Sửa / Xóa.
  * Toàn bộ màu lấy từ [MaterialTheme.colorScheme] và token [wnDeckColorForKey] (D12).
  */
 @Composable

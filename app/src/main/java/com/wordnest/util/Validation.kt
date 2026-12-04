@@ -13,9 +13,9 @@ object Validation {
     fun validateDeckName(name: String): String? {
         val trimmed = name.trim()
         return when {
-            trimmed.isEmpty() -> "Tên Tổ từ vựng không được để trống"
+            trimmed.isEmpty() -> "Chưa nhập tên Tổ. Hãy nhập tên Tổ rồi lưu lại."
             trimmed.length > Constants.MAX_DECK_NAME_LENGTH ->
-                "Tên Tổ tối đa ${Constants.MAX_DECK_NAME_LENGTH} ký tự"
+                "Tên Tổ tối đa ${Constants.MAX_DECK_NAME_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
             else -> null
         }
     }
@@ -27,7 +27,7 @@ object Validation {
     fun validateDeckDescription(description: String?): String? {
         val trimmed = description?.trim().orEmpty()
         return if (trimmed.length > Constants.MAX_DECK_DESC_LENGTH) {
-            "Mô tả Tổ tối đa ${Constants.MAX_DECK_DESC_LENGTH} ký tự"
+            "Mô tả Tổ tối đa ${Constants.MAX_DECK_DESC_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
         } else {
             null
         }
@@ -42,19 +42,19 @@ object Validation {
         validateDeckName(name)?.let { throw ValidationException(it) }
         validateDeckDescription(description)?.let { throw ValidationException(it) }
         if (!DeckStyle.isValidIcon(icon)) {
-            throw ValidationException("Biểu tượng Tổ không hợp lệ: $icon")
+            throw ValidationException("Biểu tượng Tổ không hợp lệ. Hãy chọn lại biểu tượng trong danh sách.")
         }
         if (!DeckStyle.isValidColor(color)) {
-            throw ValidationException("Màu sắc Tổ không hợp lệ: $color")
+            throw ValidationException("Màu sắc Tổ không hợp lệ. Hãy chọn lại màu trong danh sách.")
         }
     }
 
     fun validateWordTerm(term: String): String? {
         val trimmed = term.trim()
         return when {
-            trimmed.isEmpty() -> "Từ tiếng Anh không được để trống"
+            trimmed.isEmpty() -> "Chưa nhập từ tiếng Anh. Hãy nhập từ rồi lưu lại."
             trimmed.length > Constants.MAX_WORD_TERM_LENGTH ->
-                "Từ tiếng Anh tối đa ${Constants.MAX_WORD_TERM_LENGTH} ký tự"
+                "Từ tiếng Anh tối đa ${Constants.MAX_WORD_TERM_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
             else -> null
         }
     }
@@ -62,9 +62,9 @@ object Validation {
     fun validateWordMeaning(meaning: String): String? {
         val trimmed = meaning.trim()
         return when {
-            trimmed.isEmpty() -> "Nghĩa tiếng Việt không được để trống"
+            trimmed.isEmpty() -> "Chưa nhập nghĩa của từ. Hãy nhập nghĩa tiếng Việt rồi lưu lại."
             trimmed.length > Constants.MAX_WORD_MEANING_LENGTH ->
-                "Nghĩa tiếng Việt tối đa ${Constants.MAX_WORD_MEANING_LENGTH} ký tự"
+                "Nghĩa tiếng Việt tối đa ${Constants.MAX_WORD_MEANING_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
             else -> null
         }
     }
@@ -72,7 +72,7 @@ object Validation {
     fun validateWordPhonetic(phonetic: String?): String? {
         val trimmed = phonetic?.trim().orEmpty()
         return if (trimmed.length > Constants.MAX_WORD_PHONETIC_LENGTH) {
-            "Phiên âm tối đa ${Constants.MAX_WORD_PHONETIC_LENGTH} ký tự"
+            "Phiên âm tối đa ${Constants.MAX_WORD_PHONETIC_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
         } else {
             null
         }
@@ -81,7 +81,7 @@ object Validation {
     fun validateWordExample(example: String?): String? {
         val trimmed = example?.trim().orEmpty()
         return if (trimmed.length > Constants.MAX_WORD_EXAMPLE_LENGTH) {
-            "Câu ví dụ tối đa ${Constants.MAX_WORD_EXAMPLE_LENGTH} ký tự"
+            "Câu ví dụ tối đa ${Constants.MAX_WORD_EXAMPLE_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
         } else {
             null
         }
@@ -90,7 +90,7 @@ object Validation {
     fun validateWordNote(note: String?): String? {
         val trimmed = note?.trim().orEmpty()
         return if (trimmed.length > Constants.MAX_WORD_NOTE_LENGTH) {
-            "Ghi chú tối đa ${Constants.MAX_WORD_NOTE_LENGTH} ký tự"
+            "Ghi chú tối đa ${Constants.MAX_WORD_NOTE_LENGTH} ký tự. Hãy rút ngắn rồi lưu lại."
         } else {
             null
         }

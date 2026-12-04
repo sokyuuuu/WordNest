@@ -183,7 +183,7 @@ class DeckDaoTest : BaseDbTest() {
                 ),
                 Word(
                     wordId = "w3", deckId = deck.deckId, term = "c", meaning = "3",
-                    status = WordStatus.BIRD.storage, nextReviewAt = future, createAt = today
+                    status = WordStatus.BIRD.storage, nextReviewAt = future, lastReviewedAt = "2026-04-20T08:00:00Z", createAt = today
                 ),
                 Word(
                     wordId = "w4-deleted", deckId = deck.deckId, term = "d", meaning = "4",
@@ -286,5 +286,203 @@ class DeckDaoTest : BaseDbTest() {
         val migratedDecks = deckDao.getDecksByUser(newUserId)
         assertEquals(2, migratedDecks.size)
         assertTrue(migratedDecks.all { it.userId == newUserId })
+    }
+
+    @Test
+    fun insertNewDeck_abortsOnPrimaryKeyConflict_withoutOverwritingOrCascadingExistingWords() = runTest {
+        val existing = newDeck(id = "deck-abort", name = "Tổ gốc")
+        deckDao.insertNewDeck(existing)
+        wordDao.insert(
+            Word(
+                wordId = "w-keep-1",
+                deckId = existing.deckId,
+                term = "nest",
+                meaning = "tổ chim",
+                createAt = "2026-04-20T10:00:00Z",
+            ),
+        )
+
+        var threwConstraint = false
+        try {
+            deckDao.insertNewDeck(newDeck(id = "deck-abort", name = "Tổ ghi đè"))
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            threwConstraint = true
+        }
+
+        assertTrue("Expected SQLiteConstraintException on duplicate deck PK", threwConstraint)
+        val after = deckDao.getById("deck-abort")
+        assertNotNull(after)
+        assertEquals("Tổ gốc", after!!.nameDeck)
+        assertNotNull("Existing child word must not be cascaded on ABORT", wordDao.getById("w-keep-1"))
+    }
+
+    @Test
+    fun insertNewDeck_abortsOnMissingUserForeignKey() = runTest {
+        var threwConstraint = false
+        try {
+            deckDao.insertNewDeck(
+                Deck(
+                    deckId = "deck-orphan-fk",
+                    userId = "non-existent-user",
+                    nameDeck = "Tổ lỗi FK",
+                    createAt = "2026-04-20T10:00:00Z",
+                ),
+            )
+        } catch (_: android.database.sqlite.SQLiteConstraintException) {
+            threwConstraint = true
+        }
+
+        assertTrue("Expected FK constraint failure for missing User", threwConstraint)
+        assertNull(deckDao.getByIdIncludingDeleted("deck-orphan-fk"))
+    }
+
+    @Test
+    fun srsDueTruthTable_allFourDeckProjectionsMatchWordDaoAndPlannerAcrossUsersAndSoftDelete() = runTest {
+        db.userDao().insert(
+            com.wordnest.data.local.entity.User(
+                userId = com.wordnest.data.study.SrsFixtures.USER_A,
+                email = "a-parity@wordnest.local",
+                createAt = "2026-05-01T00:00:00Z",
+            ),
+        )
+        db.userDao().insert(
+            com.wordnest.data.local.entity.User(
+                userId = com.wordnest.data.study.SrsFixtures.USER_B,
+                email = "b-parity@wordnest.local",
+                createAt = "2026-05-01T00:00:00Z",
+            ),
+        )
+        deckDao.insertAll(com.wordnest.data.study.SrsFixtures.truthTableDecks())
+        wordDao.insertAll(com.wordnest.data.study.SrsFixtures.truthTableValidWords())
+
+        val todayStr = com.wordnest.data.study.SrsFixtures.TODAY.toString()
+        val userA = com.wordnest.data.study.SrsFixtures.USER_A
+
+        // 1. observeDecksWithStats
+        var sumDeckDue = 0
+        deckDao.observeDecksWithStats(userA, todayStr).test {
+            val decks = awaitItem()
+            assertEquals(2, decks.size)
+            val a1 = decks.first { it.deck.deckId == com.wordnest.data.study.SrsFixtures.DECK_A1 }
+            val a2 = decks.first { it.deck.deckId == com.wordnest.data.study.SrsFixtures.DECK_A2 }
+            assertEquals(5, a1.dueCount)
+            assertEquals(2, a2.dueCount)
+            sumDeckDue = decks.sumOf { it.dueCount }
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        // 2. observeDeckWithStatsById
+        deckDao.observeDeckWithStatsById(com.wordnest.data.study.SrsFixtures.DECK_A1, todayStr).test {
+            assertEquals(5, awaitItem()?.dueCount)
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        // 3. getDeckWithStatsById
+        assertEquals(5, deckDao.getDeckWithStatsById(com.wordnest.data.study.SrsFixtures.DECK_A1, todayStr)?.dueCount)
+        assertEquals(2, deckDao.getDeckWithStatsById(com.wordnest.data.study.SrsFixtures.DECK_A2, todayStr)?.dueCount)
+
+        // 4. observeSearchDecks
+        deckDao.observeSearchDecks(userA, "Tổ A", todayStr).test {
+            assertEquals(7, awaitItem().sumOf { it.dueCount })
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        // Đối chiếu bằng nhau tuyệt đối với WordDao & SrsSessionPlanner (SC-003)
+        wordDao.observeDueCountByUser(userA, todayStr).test {
+            assertEquals(7, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+        assertEquals(7, wordDao.countDueByUser(userA, todayStr))
+        assertEquals(5, wordDao.countDueByDeckForUser(userA, com.wordnest.data.study.SrsFixtures.DECK_A1, todayStr))
+        assertEquals(2, wordDao.countDueByDeckForUser(userA, com.wordnest.data.study.SrsFixtures.DECK_A2, todayStr))
+        assertEquals(sumDeckDue, wordDao.countDueByUser(userA, todayStr))
+
+        val activeStudyWords = wordDao.getActiveWordsForUser(userA).map {
+            with(com.wordnest.data.study.RoomStudyWordSource.Companion) {
+                it.toStudyWord(com.wordnest.data.study.SrsFixtures.ZONE_UTC)
+            }
+        }
+        val planned = com.wordnest.data.study.SrsSessionPlanner().plan(
+            activeWords = activeStudyWords,
+            request = com.wordnest.data.study.StudyRequest.globalDefault(userA),
+            today = com.wordnest.data.study.SrsFixtures.TODAY,
+        )
+        assertEquals(sumDeckDue, planned.totalDueCount)
+        assertEquals(7, planned.totalDueCount)
+    }
+
+    @Test
+    fun updateDeckOwnership_preservesChildWordsEaseFactorTombstonesAndHistoryWithoutCascade() = runTest {
+        val targetUserId = "owner-target"
+        db.userDao().insertIfAbsent(
+            com.wordnest.data.local.entity.User(
+                userId = targetUserId,
+                email = "target@wordnest.local",
+                createAt = "2026-12-03T00:00:00Z",
+            ),
+        )
+        val sourceDeck = newDeck(
+            id = "deck-transfer",
+            name = "IELTS",
+            createdAt = "2026-11-01T00:00:00Z",
+            updatedAt = "2026-11-01T00:00:00Z",
+        )
+        deckDao.insert(sourceDeck)
+        val activeWord = Word(
+            wordId = "w-keep-srs",
+            deckId = sourceDeck.deckId,
+            term = "sparrow",
+            meaning = "chim sẻ",
+            status = WordStatus.BIRD.storage,
+            correctStreak = 4,
+            wrongCount = 1,
+            intervalDays = 21,
+            nextReviewAt = "2026-12-24",
+            lastReviewedAt = "2026-12-03T08:00:00Z",
+            createAt = "2026-11-01T00:00:00Z",
+            updatedAt = "2026-12-03T08:00:00Z",
+            easeFactor = 2.6,
+        )
+        val deletedWord = Word(
+            wordId = "w-keep-tombstone",
+            deckId = sourceDeck.deckId,
+            term = "owl",
+            meaning = "chim cú",
+            createAt = "2026-11-01T00:00:00Z",
+            updatedAt = "2026-11-05T00:00:00Z",
+            deleted = true,
+            easeFactor = 2.5,
+        )
+        wordDao.insertAll(listOf(activeWord, deletedWord))
+        db.studyHistoryDao().record(
+            com.wordnest.data.local.entity.StudyHistory(
+                entryId = "hist-transfer",
+                wordId = activeWord.wordId,
+                result = "correct",
+                mode = "quiz",
+                createdAt = "2026-12-03T08:00:00Z",
+            ),
+        )
+
+        // UPDATE (không REPLACE) chuyển chủ sở hữu + đổi tên trùng mà không kích hoạt FK CASCADE.
+        deckDao.update(
+            sourceDeck.copy(
+                userId = targetUserId,
+                nameDeck = "IELTS (từ thiết bị)",
+                updatedAt = "2026-12-03T10:00:00Z",
+            ),
+        )
+
+        val transferred = deckDao.getById(sourceDeck.deckId)!!
+        assertEquals(targetUserId, transferred.userId)
+        assertEquals("IELTS (từ thiết bị)", transferred.nameDeck)
+        assertEquals("2026-12-03T10:00:00Z", transferred.updatedAt)
+        assertEquals(activeWord, wordDao.getByIdIncludingDeleted(activeWord.wordId))
+        assertEquals(deletedWord, wordDao.getByIdIncludingDeleted(deletedWord.wordId))
+        assertEquals(
+            listOf("hist-transfer"),
+            db.studyHistoryDao().getAllHistoryByUser(targetUserId).map { it.entryId },
+        )
+        assertTrue(db.studyHistoryDao().getAllHistoryByUser(testUserId).isEmpty())
     }
 }

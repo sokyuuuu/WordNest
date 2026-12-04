@@ -14,7 +14,7 @@ WordNest là ứng dụng Android giúp ghi nhớ từ vựng bằng flashcard. 
 
 ## Chức năng chính
 
-- **Quản lý Tổ (bộ từ):** tạo, sửa, xóa (có hộp thoại xác nhận), xem tiến độ từng Tổ
+- **Quản lý Tổ từ vựng:** tạo, sửa, xóa (có hộp thoại xác nhận), xem tiến độ từng Tổ
 - **Quản lý từ vựng:** thêm, sửa, xóa từ kèm gợi ý từ điển & dịch nghĩa tự động kiểu Quizlet (autocomplete từ, tự điền phiên âm IPA, chọn chip nghĩa tiếng Việt & câu ví dụ gợi ý); tìm kiếm toàn cục qua mọi Tổ
 - **Học flashcard:** lật thẻ, đánh dấu đã thuộc hoặc chưa thuộc, xem kết quả buổi học và học lại từ chưa thuộc
 - **Kiểm tra:** trắc nghiệm 4 đáp án, điền từ (hiển thị câu ví dụ khuyết `___`), xem lại các từ làm sai
@@ -156,7 +156,7 @@ Trong **Firebase Console → DevOps & Engagement → Remote Config**, thêm các
 
 | Tham số | Loại | Mặc định | Tác dụng |
 | --- | --- | --- | --- |
-| `study_assistant_enabled` | Boolean | `true` | Bật trợ lí trên Trang chủ, hỗ trợ AI trong Flashcard và nút tạo ví dụ ở Điền từ. |
+| `study_assistant_enabled` | Boolean | `true` | Bật trợ lý trên Trang chủ, hỗ trợ AI trong Flashcard và nút tạo ví dụ ở Điền từ. |
 | `egg_goal_days` | Number | `7` | Mốc ngày ấp trên Trang chủ. Chấp nhận số nguyên từ 1 đến 365. |
 | `home_encouragement` | String | `Hôm nay học gì nào?` | Câu khuyến khích dưới lời chào, tối đa 140 ký tự. |
 | `cloud_reminders_enabled` | Boolean | `false` | Cho phép thiết bị đã đăng nhập đăng ký nhắc học bằng FCM. |
