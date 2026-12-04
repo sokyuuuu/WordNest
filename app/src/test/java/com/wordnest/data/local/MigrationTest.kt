@@ -176,6 +176,41 @@ class MigrationTest {
     }
 
     @Test
+    fun migrate4To5_preservesWordAndAddsNullableDemotionDate() = runTest {
+        helper.createDatabase(TEST_DB, 4).apply {
+            execSQL(
+                """
+                INSERT INTO User (user_id, email, display_name, is_active, create_at)
+                VALUES ('u1', 'test@wordnest.app', 'Test', 1, '2026-04-20')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO Deck (deck_id, user_id, name_deck, create_at, icon, color)
+                VALUES ('d1', 'u1', 'Test', '2026-04-20', 'globe', 'yellow')
+                """.trimIndent()
+            )
+            execSQL(
+                """
+                INSERT INTO Word (word_id, deck_id, term, meaning, status, correct_streak,
+                    wrong_count, interval_days, last_reviewed_at, create_at)
+                VALUES ('w1', 'd1', 'bird', 'chim', 'bird', 0, 0, 0, '2026-04-20T08:00:00Z', '2026-04-20')
+                """.trimIndent()
+            )
+            close()
+        }
+
+        helper.runMigrationsAndValidate(TEST_DB, 5, true, DbMigrations.MIGRATION_4_5).use { db ->
+            db.query("SELECT term, last_reviewed_at, last_demoted_on FROM Word WHERE word_id = 'w1'").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("bird", it.getString(0))
+                assertEquals("2026-04-20T08:00:00Z", it.getString(1))
+                assertTrue(it.isNull(2))
+            }
+        }
+    }
+
+    @Test
     fun migrate3To4_addsSettingUpdatedAtWithDefaultAndKeepsValues() = runTest {
         // 1. Tạo DB v3 với một người dùng và cài đặt sẵn có (chưa có cột updated_at)
         helper.createDatabase(TEST_DB, 3).apply {
@@ -202,7 +237,7 @@ class MigrationTest {
             DbMigrations.MIGRATION_3_4
         ).close()
 
-        // 3. Mở lại DB bằng Room v4 và kiểm chứng dữ liệu cài đặt còn nguyên
+        // 3. Mở bằng phiên bản Room hiện tại và kiểm tra dữ liệu cài đặt còn nguyên
         val context = ApplicationProvider.getApplicationContext<Context>()
         val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, TEST_DB)
             .addMigrations(*DbMigrations.ALL_MIGRATIONS)
@@ -233,8 +268,8 @@ class MigrationTest {
     }
 
     @Test
-    fun migrate4To5_addsEaseFactorDefault25_andPreservesDecksWordsHistoryAndDeleted() = runTest {
-        helper.createDatabase(TEST_DB, 4).apply {
+    fun migrate5To6_addsEaseFactorDefault25_andPreservesDecksWordsHistoryAndDeleted() = runTest {
+        helper.createDatabase(TEST_DB, 5).apply {
             execSQL(
                 """
                 INSERT INTO `User` (`user_id`, `email`, `password_hash`, `display_name`, `is_active`, `create_at`, `last_login_at`)
@@ -268,14 +303,15 @@ class MigrationTest {
                     ('h2', 'w2-del', 'wrong', 'quiz', '2026-05-02T10:00:00Z')
                 """.trimIndent()
             )
+            execSQL("UPDATE Word SET last_demoted_on = '2026-05-10' WHERE word_id = 'w1'")
             close()
         }
 
         val migratedSqlite = helper.runMigrationsAndValidate(
             TEST_DB,
-            5,
+            6,
             true,
-            DbMigrations.MIGRATION_4_5,
+            DbMigrations.MIGRATION_5_6,
         )
         migratedSqlite.query("PRAGMA foreign_key_check").use { cursor ->
             assertEquals("PRAGMA foreign_key_check must return 0 violations", 0, cursor.count)
@@ -301,6 +337,7 @@ class MigrationTest {
             assertEquals("2026-05-15", w1.nextReviewAt)
             assertEquals("2026-05-09T10:00:00Z", w1.lastReviewedAt)
             assertEquals(2.5, w1.easeFactor, 0.0001)
+            assertEquals("2026-05-10", w1.lastDemotedOn)
             assertFalse(w1.deleted)
 
             val w2 = roomDb.wordDao().getByIdIncludingDeleted("w2-del")
@@ -322,7 +359,18 @@ class MigrationTest {
     }
 
     @Test
-    fun migrate3To5_chainPreservesAllDataForeignKeysAndDefaultEaseFactor() = runTest {
+    fun migrateSrsPreview5To6_addsDemotionColumnWithoutRecreatingEaseFactor() = runTest {
+        helper.createDatabase(TEST_DB, 4).apply {
+            execSQL("ALTER TABLE Word ADD COLUMN ease_factor REAL NOT NULL DEFAULT 2.5")
+            version = 5
+            close()
+        }
+
+        helper.runMigrationsAndValidate(TEST_DB, 6, true, DbMigrations.MIGRATION_5_6).close()
+    }
+
+    @Test
+    fun migrate3To6_chainPreservesAllDataForeignKeysAndDefaultEaseFactor() = runTest {
         helper.createDatabase(TEST_DB, 3).apply {
             execSQL(
                 """
@@ -363,10 +411,11 @@ class MigrationTest {
 
         val migrated = helper.runMigrationsAndValidate(
             TEST_DB,
-            5,
+            6,
             true,
             DbMigrations.MIGRATION_3_4,
             DbMigrations.MIGRATION_4_5,
+            DbMigrations.MIGRATION_5_6,
         )
         migrated.query("PRAGMA foreign_key_check").use { cursor ->
             assertEquals(0, cursor.count)
@@ -391,7 +440,7 @@ class MigrationTest {
     }
 
     @Test
-    fun migrate2To5_fullChainPreservesAllDataForeignKeysAndDefaultEaseFactor() = runTest {
+    fun migrate2To6_fullChainPreservesAllDataForeignKeysAndDefaultEaseFactor() = runTest {
         helper.createDatabase(TEST_DB, 2).apply {
             execSQL(
                 """
@@ -420,11 +469,12 @@ class MigrationTest {
 
         val migrated = helper.runMigrationsAndValidate(
             TEST_DB,
-            5,
+            6,
             true,
             DbMigrations.MIGRATION_2_3,
             DbMigrations.MIGRATION_3_4,
             DbMigrations.MIGRATION_4_5,
+            DbMigrations.MIGRATION_5_6,
         )
         migrated.query("PRAGMA foreign_key_check").use { cursor ->
             assertEquals(0, cursor.count)

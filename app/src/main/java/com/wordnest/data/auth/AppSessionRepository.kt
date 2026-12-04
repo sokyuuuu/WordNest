@@ -219,7 +219,7 @@ class AppSessionRepository(
                     publish(SessionAdmission.MergingLocal(account.uid, expectedGeneration))
                 }
                 val result = local.recover(intent) { leaseValid(account.uid, expectedGeneration) }
-                if (!acceptImportResult(result, account, expectedGeneration, recovering = true)) return
+                if (!acceptImportResult(result, account, expectedGeneration)) return
                 clearIntentBestEffort(account.uid)
             }
             val sources = (decisions.observedAnonymousUids() + Constants.DEFAULT_USER_ID) - account.uid -
@@ -372,7 +372,6 @@ class AppSessionRepository(
         result: ImportResult,
         account: SessionAccount,
         expectedGeneration: Long,
-        recovering: Boolean = false,
     ): Boolean {
         if (!leaseValid(account.uid, expectedGeneration)) return false
         return when (result) {
@@ -389,8 +388,7 @@ class AppSessionRepository(
                 false
             }
             is ImportResult.Failed -> {
-                failLocal(account.uid, expectedGeneration,
-                    if (recovering) SessionErrorStage.RECOVERY else SessionErrorStage.IMPORT,
+                failLocal(account.uid, expectedGeneration, SessionErrorStage.RECOVERY,
                     "Chưa thể hoàn tất dữ liệu trên thiết bị. Hãy thử lại.")
                 false
             }

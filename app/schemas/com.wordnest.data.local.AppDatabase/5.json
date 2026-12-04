@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 5,
-    "identityHash": "f7f22d15273ae70f0c0e8bf6fa382d38",
+    "identityHash": "c49c66abd71d44589383b8d412cdcbd8",
     "entities": [
       {
         "tableName": "Admin",
@@ -316,7 +316,7 @@
       },
       {
         "tableName": "Word",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`word_id` TEXT NOT NULL, `deck_id` TEXT NOT NULL, `term` TEXT NOT NULL, `meaning` TEXT NOT NULL, `phonetic` TEXT, `example` TEXT, `note` TEXT, `status` TEXT NOT NULL, `correct_streak` INTEGER NOT NULL, `wrong_count` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, `next_review_at` TEXT, `last_reviewed_at` TEXT, `create_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z', `deleted` INTEGER NOT NULL DEFAULT 0, `ease_factor` REAL NOT NULL DEFAULT 2.5, PRIMARY KEY(`word_id`), FOREIGN KEY(`deck_id`) REFERENCES `Deck`(`deck_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`word_id` TEXT NOT NULL, `deck_id` TEXT NOT NULL, `term` TEXT NOT NULL, `meaning` TEXT NOT NULL, `phonetic` TEXT, `example` TEXT, `note` TEXT, `status` TEXT NOT NULL, `correct_streak` INTEGER NOT NULL, `wrong_count` INTEGER NOT NULL, `interval_days` INTEGER NOT NULL, `next_review_at` TEXT, `last_reviewed_at` TEXT, `create_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL DEFAULT '2026-01-01T00:00:00Z', `deleted` INTEGER NOT NULL DEFAULT 0, `last_demoted_on` TEXT, PRIMARY KEY(`word_id`), FOREIGN KEY(`deck_id`) REFERENCES `Deck`(`deck_id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "wordId",
@@ -412,11 +412,9 @@
             "defaultValue": "0"
           },
           {
-            "fieldPath": "easeFactor",
-            "columnName": "ease_factor",
-            "affinity": "REAL",
-            "notNull": true,
-            "defaultValue": "2.5"
+            "fieldPath": "lastDemotedOn",
+            "columnName": "last_demoted_on",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -948,7 +946,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f7f22d15273ae70f0c0e8bf6fa382d38')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c49c66abd71d44589383b8d412cdcbd8')"
     ]
   }
 }

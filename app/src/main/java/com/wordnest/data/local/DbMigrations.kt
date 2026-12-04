@@ -113,18 +113,30 @@ object DbMigrations {
         }
     }
 
-    /**
-     * v4 -> v5 (006 SRS):
-     * - Word: thêm cột ease_factor (REAL NOT NULL DEFAULT 2.5), bảo toàn toàn bộ nội dung,
-     *   tiến độ, lịch sử và trạng thái xóa mềm hiện có.
-     */
     val MIGRATION_4_5 = object : Migration(4, 5) {
         override fun migrate(db: SupportSQLiteDatabase) {
-            db.execSQL(
-                "ALTER TABLE `Word` ADD COLUMN `ease_factor` REAL NOT NULL DEFAULT 2.5"
-            )
+            db.execSQL("ALTER TABLE Word ADD COLUMN last_demoted_on TEXT")
         }
     }
 
-    val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+    /** Cả main và bản thử SRS từng dùng phiên bản 5 với hai cột khác nhau. */
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            val columns = db.query("PRAGMA table_info(Word)").use { cursor ->
+                val nameIndex = cursor.getColumnIndexOrThrow("name")
+                buildSet {
+                    while (cursor.moveToNext()) add(cursor.getString(nameIndex))
+                }
+            }
+            if ("ease_factor" !in columns) {
+                db.execSQL("ALTER TABLE Word ADD COLUMN ease_factor REAL NOT NULL DEFAULT 2.5")
+            }
+            if ("last_demoted_on" !in columns) {
+                db.execSQL("ALTER TABLE Word ADD COLUMN last_demoted_on TEXT")
+            }
+        }
+    }
+
+    val ALL_MIGRATIONS: Array<Migration> =
+        arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 }

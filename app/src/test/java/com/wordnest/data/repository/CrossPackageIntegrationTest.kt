@@ -128,8 +128,9 @@ class CrossPackageIntegrationTest : BaseDbTest() {
         assertTrue(SampleDataSeeder(db).seedIfEmpty())
 
         val userId = Constants.DEFAULT_USER_ID
-        val deckRepo = DeckRepository(db.deckDao(), db, nextIsoNow, { "2026-11-25" })
-        val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { "2026-11-25" })
+        val seedDay = LocalDate.parse(requireNotNull(db.wordDao().getById("w1")?.nextReviewAt))
+        val deckRepo = DeckRepository(db.deckDao(), db, nextIsoNow, { seedDay.toString() })
+        val wordRepo = WordRepository(db.wordDao(), db.deckDao(), nextIsoNow, { seedDay.toString() })
         val historyRepo = StudyHistoryRoomRepository(db.studyHistoryDao(), kotlinx.coroutines.flow.MutableStateFlow(testUserId))
         val wordSource = RoomStudyWordSource(db.wordDao(), MutableStateFlow(userId), nextIsoNow, ZoneOffset.UTC)
         val homeVm = HomeViewModel(
@@ -138,7 +139,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
             source = wordSource,
             deckRepository = deckRepo,
             currentUserId = MutableStateFlow(userId),
-            todayProvider = { today }
+            todayProvider = { seedDay }
         )
 
         // SC-004: Tổng Đàn chim & Cần ôn trên Trang chủ khớp tuyệt đối với tổng từ trên các Tổ ở tab Các Tổ
@@ -164,7 +165,7 @@ class CrossPackageIntegrationTest : BaseDbTest() {
         assertNull(penBefore.example)
 
         val studyClock = com.wordnest.data.study.SystemStudyClock(
-            instantProvider = { Instant.parse("2026-11-25T10:00:00Z") },
+            instantProvider = { seedDay.atTime(10, 0).toInstant(ZoneOffset.UTC) },
             zoneProvider = { ZoneOffset.UTC },
         )
         val uidFlow = MutableStateFlow(userId)

@@ -219,6 +219,31 @@ class AppSessionRepositoryTest {
         assertEquals("A", repository.activeSession.value?.uid)
     }
 
+    @Test fun `failed guest import allows keeping data separate without replaying it`() = runTest {
+        val auth = FakeAuth()
+        val decisions = FakeDecisions()
+        val local = FakeLocal().apply {
+            nextPlan = plan()
+            applyResult = ImportResult.Failed(IllegalStateException("Room transaction failed"))
+        }
+        val repository = AppSessionRepository(auth, local, decisions, backgroundScope)
+        auth.observe(SessionAccount("A"))
+        runCurrent()
+        repository.mergeGuestData()
+        runCurrent()
+
+        assertEquals(SessionErrorStage.RECOVERY, (repository.admission.value as SessionAdmission.Error).stage)
+        assertNull(repository.activeSession.value)
+        assertEquals(plan().intent, decisions.intent)
+
+        repository.keepGuestSeparate()
+        runCurrent()
+        assertEquals("A", repository.activeSession.value?.uid)
+        assertNull(decisions.intent)
+        assertEquals(1, local.applies)
+        assertEquals(0, local.recoveries)
+    }
+
     @Test fun `pending postcommit intent is reconciled before empty source can open app`() = runTest {
         val auth = FakeAuth()
         val decisions = FakeDecisions().apply { intent = plan().intent }

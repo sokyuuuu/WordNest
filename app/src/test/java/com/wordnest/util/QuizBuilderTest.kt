@@ -55,6 +55,26 @@ class QuizBuilderTest {
     }
 
     @Test
+    fun duplicateMeaningsAndCaseVariants_stillProduceFourDistinctChoices() {
+        val words = eightWords.take(4) + word("w9", "airfield", " SÂN BAY ")
+        val questions = buildQuizQuestions(words, seed = 42)
+
+        assertEquals(words.size, questions.size)
+        questions.forEach { question ->
+            assertEquals(4, question.options.size)
+            assertEquals(4, question.options.map { it.trim().lowercase() }.toSet().size)
+            assertEquals(question.word.meaning, question.options[question.correctIndex])
+        }
+    }
+
+    @Test
+    fun fewerThanFourDistinctMeanings_returnsEmptyEvenWithFourWords() {
+        val words = eightWords.take(3) + word("w9", "airfield", "Sân bay")
+
+        assertTrue(buildQuizQuestions(words, seed = 42).isEmpty())
+    }
+
+    @Test
     fun distractors_areMeaningsOfOtherWords() {
         val questions = buildQuizQuestions(eightWords, seed = 42)
         val allMeanings = eightWords.map { it.meaning }
